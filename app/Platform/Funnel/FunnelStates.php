@@ -6,6 +6,7 @@ use App\Models\Conversation;
 use App\Models\ConversationFunnelState;
 use App\Models\Product;
 use App\Models\SalesFunnel;
+use App\Models\WhatsAppMessage;
 use Carbon\Carbon;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
@@ -50,6 +51,54 @@ class FunnelStates
 
     /** MariaDB: two inserts waiting on each other over the same unique index. */
     private const DEADLOCK = 1213;
+
+    /** The inbound message whose turn is running (forTurn()). */
+    private ?string $turnWamid = null;
+
+    /** The turn of this inbound message starts: a state created from now on is its entry. */
+    public function forTurn(?string $wamid): void
+    {
+        $this->turnWamid = $wamid;
+    }
+
+    /**
+     * Writes how the conversation entered the product's funnel on the state
+     * this message's turn created: once, with one conditional update. Not on
+     * a state already stamped (a retry, a concurrent turn: the first write
+     * wins), nor on one another message's turn created (entry_wamid, set on
+     * creation: forTurn()), even if that turn failed before stamping it. A
+     * message without a WhatsApp id stamps only a state created since its
+     * arrival and by no identified message. The entry message is the
+     * customer's row carrying the message's WhatsApp id, when it was saved.
+     *
+     * @return bool whether this call stamped it
+     */
+    public function stampEntry(Conversation $conversation, Product $product, SalesFunnel $funnel, FunnelEntry $entry): bool
+    {
+        $messageId = $entry->wamid !== null
+            ? WhatsAppMessage::where('store_id', $conversation->store_id)->where('customer_phone', $conversation->customer_phone)
+                ->where('role', 'user')->where('wamid', $entry->wamid)->orderBy('id')->value('id')
+            : null;
+
+        return ConversationFunnelState::where('conversation_id', $conversation->id)
+            ->where('product_id', $product->id)
+            ->whereNull('entry_stamped_at')
+            ->when(
+                $entry->wamid !== null,
+                fn ($query) => $query->where('entry_wamid', $entry->wamid),
+                fn ($query) => $query->whereNull('entry_wamid')->when($entry->arrivedAt !== null, fn ($query) => $query->where('created_at', '>=', $entry->arrivedAt)),
+            )
+            ->update([
+                'entry_sales_funnel_id' => $funnel->id,
+                'entry_message_id' => $messageId,
+                'entry_wamid' => $entry->wamid,
+                'entry_prior_user_messages' => $entry->priorUserMessages,
+                'entry_referral_source_id' => $entry->referralSourceId,
+                'entry_referral_source_type' => $entry->referralSourceType,
+                'entry_ctwa_clid' => $entry->ctwaClid,
+                'entry_stamped_at' => now(),
+            ]) === 1;
+    }
 
     public function find(Conversation $conversation, Product $product): ?ConversationFunnelState
     {
@@ -97,10 +146,7 @@ class FunnelStates
     public function takeRead(Conversation $conversation, Product $product, SalesFunnel $funnel, string $stage, ?string $wamid, int $max, int $grace = 0, ?string $reactivationEpisode = null): ?string
     {
         return $this->withRetries($conversation, $product, function () use ($conversation, $product, $funnel, $stage, $wamid, $max, $grace, $reactivationEpisode) {
-            $id = ConversationFunnelState::firstOrCreate(
-                ['conversation_id' => $conversation->id, 'product_id' => $product->id],
-                ['sales_funnel_id' => $funnel->id, 'stage' => $stage, 'stage_interactions' => 0],
-            )->id;
+            $id = $this->firstOrCreateState($conversation, $product, ['sales_funnel_id' => $funnel->id, 'stage' => $stage, 'stage_interactions' => 0])->id;
 
             return DB::transaction(function () use ($id, $wamid, $max, $grace, $reactivationEpisode) {
                 $state = ConversationFunnelState::whereKey($id)->lockForUpdate()->first();
@@ -284,10 +330,7 @@ class FunnelStates
     private function withLockedState(Conversation $conversation, Product $product, SalesFunnel $funnel, string $stage, callable $operation): mixed
     {
         return $this->withRetries($conversation, $product, function () use ($conversation, $product, $funnel, $stage, $operation) {
-            $id = ConversationFunnelState::firstOrCreate(
-                ['conversation_id' => $conversation->id, 'product_id' => $product->id],
-                ['sales_funnel_id' => $funnel->id, 'stage' => $stage, 'stage_interactions' => 0],
-            )->id;
+            $id = $this->firstOrCreateState($conversation, $product, ['sales_funnel_id' => $funnel->id, 'stage' => $stage, 'stage_interactions' => 0])->id;
 
             return DB::transaction(function () use ($id, $operation) {
                 $state = ConversationFunnelState::whereKey($id)->lockForUpdate()->first();
@@ -367,12 +410,23 @@ class FunnelStates
      *
      * @param  array<string, mixed>|null  $context
      */
+    /**
+     * A new state carries the inbound message whose turn created it
+     * (forTurn()): only that message's turn, or its retry, stamps it.
+     *
+     * @param  array<string, mixed>  $values
+     */
+    private function firstOrCreateState(Conversation $conversation, Product $product, array $values): ConversationFunnelState
+    {
+        return ConversationFunnelState::unguarded(fn () => ConversationFunnelState::firstOrCreate(
+            ['conversation_id' => $conversation->id, 'product_id' => $product->id],
+            $values + ['entry_wamid' => $this->turnWamid],
+        ));
+    }
+
     private function store(Conversation $conversation, Product $product, SalesFunnel $funnel, string $stage, int $stageInteractions, ?array $context): ConversationFunnelState
     {
-        $state = ConversationFunnelState::firstOrCreate(
-            ['conversation_id' => $conversation->id, 'product_id' => $product->id],
-            ['sales_funnel_id' => $funnel->id, 'stage' => $stage, 'stage_interactions' => $stageInteractions, 'context' => $context],
-        );
+        $state = $this->firstOrCreateState($conversation, $product, ['sales_funnel_id' => $funnel->id, 'stage' => $stage, 'stage_interactions' => $stageInteractions, 'context' => $context]);
 
         if ($state->wasRecentlyCreated) {
             return $state;

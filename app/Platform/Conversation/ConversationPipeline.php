@@ -24,6 +24,7 @@ use App\Platform\Contracts\DomainModule;
 use App\Platform\Contracts\ProvidesRetrievalGuide;
 use App\Platform\Domains\DomainRegistry;
 use App\Platform\Funnel\FunnelDefinition;
+use App\Platform\Funnel\FunnelEntry;
 use App\Platform\Funnel\FunnelStates;
 use App\Platform\Funnel\FunnelStep;
 use App\Platform\Funnel\GuidedFunnel;
@@ -90,6 +91,9 @@ class ConversationPipeline
 
     private $customer = null;
 
+    /** This turn's inbound WhatsApp id: the customer's history rows keep it. */
+    private ?string $inboundWamid = null;
+
     public function __construct(
         private readonly ProductResolver $resolver,
         private readonly DomainRegistry $domains,
@@ -113,12 +117,26 @@ class ConversationPipeline
 
     /**
      * @param  string|null  $choiceId  the id of the reply button the customer tapped, if the message is one
+     * @param  array<string, mixed>|null  $referral  the Click-to-WhatsApp referral Meta sent with the message
      */
-    public function handle(Store $store, string $from, string $messageBody, ?int $adProductId = null, ?string $wamid = null, ?string $choiceId = null): void
+    public function handle(Store $store, string $from, string $messageBody, ?int $adProductId = null, ?string $wamid = null, ?string $choiceId = null, ?array $referral = null): void
     {
         $conversation = Conversation::firstOrCreate(
             ['store_id' => $store->id, 'customer_phone' => $from],
             ['last_session_at' => now()],
+        );
+        $this->inboundWamid = $wamid;
+        $this->funnels->forTurn($wamid);
+        // Before this turn records anything: a retry's own rows (this wamid) are not earlier messages.
+        $entry = new FunnelEntry(
+            wamid: $wamid,
+            priorUserMessages: WhatsAppMessage::where('store_id', $store->id)->where('customer_phone', $from)->where('role', 'user')
+                ->when($wamid !== null, fn ($query) => $query->where(fn ($rows) => $rows->whereNull('wamid')->orWhere('wamid', '!=', $wamid)))
+                ->count(),
+            arrivedAt: $conversation->last_session_at,
+            referralSourceId: FunnelEntry::referralField($referral, 'source_id'),
+            referralSourceType: FunnelEntry::referralField($referral, 'source_type', 32),
+            ctwaClid: FunnelEntry::referralField($referral, 'ctwa_clid'),
         );
         $customer = $this->memory->customerFor($store, $from);
         $this->welcome = $this->welcomeFor($store, $from);
@@ -211,7 +229,10 @@ class ConversationPipeline
         // A customer without access to a product with an active funnel goes
         // through the funnel; without a funnel, nothing below changes.
         if ($product && $domain && $product->activeFunnel() !== null && $this->funnels->appliesTo($product, $access = $this->access->decide($customer, $product))) {
+            $funnel = $product->activeFunnel();
             $this->runFunnel($store, $conversation, $from, $messageBody, $clarifiedQuery ?? $messageBody, $customer, $product, $domain, $access, $wamid);
+            // Only a state this turn created takes it: one from before is never stamped.
+            $this->funnels->stampEntry($conversation, $product, $funnel, $entry);
 
             return;
         }
@@ -967,7 +988,7 @@ class ConversationPipeline
         }
 
         try {
-            WhatsAppMessage::recordDeliveredTurn($store->id, $from, $domainKey, $messageBody, $sentText, $sentWamid);
+            WhatsAppMessage::recordDeliveredTurn($store->id, $from, $domainKey, $messageBody, $sentText, $sentWamid, $this->inboundWamid);
         } catch (Throwable $e) {
             Log::error('TURN_HISTORY_NOT_SAVED', ['store_id' => $store->id, 'error' => $e::class]);
         }
@@ -1086,7 +1107,7 @@ class ConversationPipeline
 
         try {
             $this->forgetSample($store, $inboundWamid);
-            WhatsAppMessage::recordDeliveredTurn($store->id, $from, $domainKey, $messageBody, $sentText, $sentWamid);
+            WhatsAppMessage::recordDeliveredTurn($store->id, $from, $domainKey, $messageBody, $sentText, $sentWamid, $this->inboundWamid);
         } catch (Throwable $e) {
             Log::error('SAMPLE_HISTORY_NOT_SAVED', [
                 'store_id' => $store->id,
@@ -1470,6 +1491,7 @@ class ConversationPipeline
             'role' => 'user',
             'domain_key' => $domainKey,
             'content' => $messageBody,
+            'wamid' => $this->inboundWamid,
         ]);
 
         $assistantMessage = WhatsAppMessage::create([

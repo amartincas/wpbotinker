@@ -284,6 +284,25 @@ class SalesFunnelRunner
         }
     }
 
+    /** The turn of this inbound message starts: a state it creates is its entry (FunnelStates::forTurn()). */
+    public function forTurn(?string $wamid): void
+    {
+        $this->states->forTurn($wamid);
+    }
+
+    /**
+     * Stamps the entry on the state this turn created (FunnelStates::stampEntry()).
+     * After the reply went out: a failure is logged, never fails the job.
+     */
+    public function stampEntry(Conversation $conversation, Product $product, SalesFunnel $funnel, FunnelEntry $entry): void
+    {
+        try {
+            $this->states->stampEntry($conversation, $product, $funnel, $entry);
+        } catch (Throwable $e) {
+            Log::error('FUNNEL_ENTRY_NOT_STAMPED', ['conversation_id' => $conversation->id, 'product_id' => $product->id, 'error' => $e::class]);
+        }
+    }
+
     /**
      * A stage reached after a reply: a message stage goes out in that same
      * reply, so the customer never gets two messages in a row.

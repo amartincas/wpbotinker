@@ -60,6 +60,8 @@ class ProcessWhatsAppMessage implements ShouldQueue
         public ?array $adProductCandidates = null,
         /** The id of the reply button the customer tapped (knowledge mode only). */
         public ?string $choiceId = null,
+        /** The Click-to-WhatsApp referral fields Meta sent (source_id, source_type, ctwa_clid), knowledge mode only. */
+        public ?array $referral = null,
     ) {}
 
     /**
@@ -252,7 +254,7 @@ class ProcessWhatsAppMessage implements ShouldQueue
                     return;
                 }
 
-                app(ConversationPipeline::class)->handle($this->store, $this->from, (string) $this->messageBody, $this->productContext, $this->phoneId, $this->choiceId);
+                app(ConversationPipeline::class)->handle($this->store, $this->from, (string) $this->messageBody, $this->productContext, $this->phoneId, $this->choiceId, $this->referral);
 
                 SendProspectReactivation::scheduleFor($this->store, $this->from);
 

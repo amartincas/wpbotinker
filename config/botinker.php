@@ -256,4 +256,22 @@ return [
         ],
     ],
 
+    /*
+    |--------------------------------------------------------------------------
+    | Conversion dashboard
+    |--------------------------------------------------------------------------
+    |
+    | Numbers left out of the conversion measurement besides each store's
+    | alert phone: internal and test phones, digits only with the country
+    | code, comma separated (App\Platform\Commerce\ConversionMetrics).
+    |
+    */
+
+    'conversion_metrics' => [
+        'internal_phones' => array_values(array_filter(array_map(
+            fn (string $phone) => preg_replace('/[^0-9]/', '', $phone),
+            explode(',', (string) env('BOTINKER_INTERNAL_PHONES', '')),
+        ))),
+    ],
+
 ];

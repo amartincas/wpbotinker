@@ -281,7 +281,14 @@ class WhatsAppController extends Controller
         $mediaId,
         $productContext,
         $adProductCandidates,
-        $choiceId
+        $choiceId,
+        // Meta's referral as it came: source_id is the ad's or the post's id
+        // (source_type says which), ctwa_clid the click id. Only short texts.
+        array_filter([
+            'source_id' => is_string($message['referral']['source_id'] ?? null) ? mb_substr($message['referral']['source_id'], 0, 255) : null,
+            'source_type' => is_string($message['referral']['source_type'] ?? null) ? mb_substr($message['referral']['source_type'], 0, 32) : null,
+            'ctwa_clid' => is_string($message['referral']['ctwa_clid'] ?? null) ? mb_substr($message['referral']['ctwa_clid'], 0, 255) : null,
+        ]) ?: null
     );
 
     Log::info('WhatsApp message queued for processing', [

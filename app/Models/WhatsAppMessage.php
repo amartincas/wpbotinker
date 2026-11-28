@@ -31,11 +31,13 @@ class WhatsAppMessage extends Model
      * Records a turn whose reply WhatsApp already accepted: both rows or
      * neither, the reply already carrying its WhatsApp id and the initial
      * 'pending' status (as WhatsAppStatusTracker::trackMessage() sets it).
+     * The customer's row keeps the inbound message's own WhatsApp id, when
+     * known: it never gets a status, that only follows outbound ids.
      */
-    public static function recordDeliveredTurn(int $storeId, string $customerPhone, ?string $domainKey, string $userContent, string $reply, string $wamid): self
+    public static function recordDeliveredTurn(int $storeId, string $customerPhone, ?string $domainKey, string $userContent, string $reply, string $wamid, ?string $inboundWamid = null): self
     {
-        return DB::transaction(function () use ($storeId, $customerPhone, $domainKey, $userContent, $reply, $wamid) {
-            self::create(['store_id' => $storeId, 'customer_phone' => $customerPhone, 'role' => 'user', 'domain_key' => $domainKey, 'content' => $userContent]);
+        return DB::transaction(function () use ($storeId, $customerPhone, $domainKey, $userContent, $reply, $wamid, $inboundWamid) {
+            self::create(['store_id' => $storeId, 'customer_phone' => $customerPhone, 'role' => 'user', 'domain_key' => $domainKey, 'content' => $userContent, 'wamid' => $inboundWamid]);
 
             return self::create([
                 'store_id' => $storeId,

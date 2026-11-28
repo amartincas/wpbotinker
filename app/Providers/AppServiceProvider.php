@@ -62,6 +62,9 @@ class AppServiceProvider extends ServiceProvider
         // A confirmed subscription payment becomes one Lead (knowledge mode)
         Payment::observe(PaymentObserver::class);
 
+        // A payment keeps the funnel version it started with (diagnostic only)
+        \App\Platform\Commerce\PaymentFunnelVersion::register();
+
         // A domain product may only require facts its domain declares and use
         // its own domain's capabilities (main and sample), from any write
         // path (panel, seeders, scripts). Sales products and products of
