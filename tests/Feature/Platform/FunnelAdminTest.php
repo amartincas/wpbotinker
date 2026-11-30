@@ -210,7 +210,9 @@ describe('the funnel page', function () {
 
         $this->get(ProductResource::getUrl('funnel', ['record' => $this->product]))
             ->assertSee('MENSAJE-INICIAL')
-            ->assertSee('Quiero saber')
+            // The opening triggers no longer have any effect: never shown.
+            ->assertDontSee('Activadores del mensaje inicial')
+            ->assertDontSee('Quiero saber')
             ->assertSee('Configuradas')
             ->assertSeeInOrder(['Planes activos', '1', 'Instrucciones de pago de la tienda'])
             ->assertSeeInOrder(['Fuentes comerciales activas', '2', 'Fuentes de muestra activas', '0'])

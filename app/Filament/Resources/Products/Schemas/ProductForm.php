@@ -3,10 +3,12 @@
 namespace App\Filament\Resources\Products\Schemas;
 
 use App\Models\Product;
+use App\Models\Store;
 use App\Platform\Commerce\OpeningAudio;
 use App\Platform\Commerce\SampleLedger;
 use App\Platform\Contracts\DomainModule;
 use App\Platform\Domains\DomainRegistry;
+use App\Platform\Funnel\GuidedFunnel;
 use App\Platform\Memory\FactDefinition;
 use App\Platform\Memory\PersonFacts;
 use Closure;
@@ -76,10 +78,16 @@ class ProductForm
                 Textarea::make('description')
                     ->required()
                     ->columnSpanFull(),
+                // Catalog fields: only the sales flow reads them. In a knowledge
+                // store a new product still gets the price the column needs (0,
+                // as the configuration import does); an existing one keeps its own.
                 TextInput::make('price')
-                    ->required()
+                    ->required(fn (Get $get) => ! self::isKnowledgeStore($get))
                     ->numeric()
-                    ->prefix('$'),
+                    ->prefix('$')
+                    ->hidden(fn (Get $get) => self::isKnowledgeStore($get))
+                    ->dehydratedWhenHidden()
+                    ->dehydrateStateUsing(fn ($state) => $state ?? 0),
                 ToggleButtons::make('type')
                     ->options([
                         'product' => 'Producto',
@@ -87,7 +95,8 @@ class ProductForm
                     ])
                     ->default('product')
                     ->required()
-                    ->inline(),
+                    ->inline()
+                    ->hidden(fn (Get $get) => self::isKnowledgeStore($get)),
                 TextInput::make('stock')
                     ->required()
                     ->numeric()
@@ -101,7 +110,8 @@ class ProductForm
                         return $get('type') === 'service'
                             ? 'Escribe 1 si recibe clientes nuevos, 0 si no tiene cupo'
                             : 'Escribe el número de unidades en existencias';
-                    }),
+                    })
+                    ->hidden(fn (Get $get) => self::isKnowledgeStore($get)),
                 Textarea::make('ai_sales_strategy')
                     ->label('Estrategia de servicio de la IA')
                     ->placeholder('¿Cómo debe atender la IA este producto? Ej.: «Destaca la calidad sobre el precio» o «Enfócate en la disponibilidad limitada»...')
@@ -113,6 +123,7 @@ class ProductForm
                 TextInput::make('required_customer_info')
                     ->label('Datos requeridos del lead')
                     ->placeholder('Ej.: nombre completo, teléfono, dirección de entrega, fecha preferida...')
+                    ->hidden(fn (Get $get) => self::isKnowledgeStore($get))
                     ->columnSpanFull(),
                 TagsInput::make('meta_ad_ids')
                     ->label('IDs de anuncios de Meta (Click-to-WhatsApp)')
@@ -185,7 +196,7 @@ class ProductForm
                             ->label('Instrucciones de las respuestas gratuitas (opcional)')
                             ->helperText('Todo producto con suscripción da a cada cliente las respuestas gratuitas de la plataforma (hoy '.SampleLedger::limit().') antes de la oferta; la estrategia de cada una es global. Aquí solo se adaptan al tema: qué ofrecer gratis y qué reservar para el servicio completo. Vacío: se usan las instrucciones del servicio.')
                             ->requiredWith('sample_capability_key')
-                            ->visible(fn (Get $get) => $get('access_mode') === Product::ACCESS_SUBSCRIPTION)
+                            ->visible(fn (Get $get, ?Product $record) => $get('access_mode') === Product::ACCESS_SUBSCRIPTION && ! self::hasActiveGuidedFunnel($record))
                             ->columnSpanFull(),
                         Select::make('sample_capability_key')
                             ->label('Capacidad de la muestra (opcional)')
@@ -196,7 +207,7 @@ class ProductForm
                                     $fail($error);
                                 }
                             })
-                            ->visible(fn (Get $get) => $get('access_mode') === Product::ACCESS_SUBSCRIPTION),
+                            ->visible(fn (Get $get, ?Product $record) => $get('access_mode') === Product::ACCESS_SUBSCRIPTION && ! self::hasActiveGuidedFunnel($record)),
                         Textarea::make('sample_closing_message')
                             ->label('Cierre de la muestra (opcional)')
                             ->helperText('Texto que sigue a la última respuesta gratuita, antes de los planes y precios (que se agregan solos): los beneficios reales del servicio completo. Vacío: solo los planes.')
@@ -210,12 +221,6 @@ class ProductForm
                             ->rows(5)
                             // With its plans and their buttons' text it stays within a WhatsApp message (4096 characters).
                             ->maxLength(3500)
-                            ->requiredWith('opening_triggers')
-                            ->visible(fn (Get $get) => $get('access_mode') === Product::ACCESS_SUBSCRIPTION)
-                            ->columnSpanFull(),
-                        TagsInput::make('opening_triggers')
-                            ->label('Activadores del mensaje inicial')
-                            ->helperText('Mensajes que lo activan, por ejemplo el mensaje precargado del anuncio. Se comparan sin tildes, mayúsculas ni signos.')
                             ->visible(fn (Get $get) => $get('access_mode') === Product::ACCESS_SUBSCRIPTION)
                             ->columnSpanFull(),
                         Toggle::make('opening_audio_enabled')
@@ -282,6 +287,29 @@ class ProductForm
                     ->formatStateUsing(fn ($record) => $record?->images()->pluck('image_path')->toArray() ?? [])
                     ->dehydrated(false),
             ]);
+    }
+
+    /**
+     * The selected store answers in knowledge mode: the catalog fields
+     * (price, type, stock, lead data) are read only by the sales flow.
+     * Unknown while no store is selected: everything stays visible.
+     */
+    private static function isKnowledgeStore(Get $get): bool
+    {
+        $storeId = (int) $get('store_id');
+
+        return $storeId > 0
+            && once(fn () => Store::whereKey($storeId)->value('conversation_mode')) === Store::MODE_KNOWLEDGE;
+    }
+
+    /**
+     * The product's active funnel is guided: its customers without access go
+     * through it, which never reads the free replies' instructions nor their
+     * capability (ConversationPipeline::runFunnel()).
+     */
+    private static function hasActiveGuidedFunnel(?Product $record): bool
+    {
+        return $record !== null && GuidedFunnel::isGuided($record->activeFunnel()->definition ?? []);
     }
 
     /**

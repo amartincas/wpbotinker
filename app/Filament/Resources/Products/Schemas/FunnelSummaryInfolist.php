@@ -101,7 +101,6 @@ class FunnelSummaryInfolist
      */
     private static function productConfiguration(Product $product): Section
     {
-        $triggers = $product->opening_triggers ?? [];
         $plans = Plan::where('product_id', $product->id)->where('is_active', true)->count();
 
         return Section::make('Configuración del producto que usa el embudo')
@@ -111,7 +110,6 @@ class FunnelSummaryInfolist
             ->schema([
                 TextEntry::make('opening_message')->label('Mensaje inicial')->state($product->opening_message)->placeholder('Sin configurar')
                     ->url(ProductResource::getUrl('edit', ['record' => $product]))->columnSpanFull(),
-                TextEntry::make('opening_triggers')->label('Activadores del mensaje inicial')->state($triggers === [] ? null : implode(', ', $triggers))->placeholder('Sin configurar')->columnSpanFull(),
                 TextEntry::make('active_plans')->label('Planes activos')->state((string) $plans)->url(PlanResource::getUrl('index')),
                 TextEntry::make('payment_instructions')->label('Instrucciones de pago de la tienda')
                     ->state(filled($product->store?->payment_instructions) ? 'Configuradas' : 'Sin configurar')
