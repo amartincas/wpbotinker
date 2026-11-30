@@ -3,6 +3,7 @@
 namespace App\Filament\Resources\Stores\Schemas;
 
 use App\Factories\AIServiceFactory;
+use App\Models\Store;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\TextInput;
 use Filament\Forms\Components\Textarea;
@@ -17,9 +18,6 @@ class StoreForm
         return $schema
             ->schema([
                 TextInput::make('name')
-                    ->required(),
-                Select::make('personality_type')
-                    ->options(['vendedor' => 'Vendedor', 'soporte' => 'Soporte', 'asesor' => 'Asesor'])
                     ->required(),
                 Textarea::make('system_prompt')
                     ->required()
@@ -104,10 +102,12 @@ class StoreForm
                         'knowledge' => 'Conocimiento (dominios y temas)',
                     ])
                     ->default('sales')
+                    ->live()
                     ->helperText('En modo conocimiento el bot responde con los temas, productos y fuentes configurados.')
                     ->required()
                     ->columnSpanFull(),
                 Textarea::make('payment_instructions')
+                    ->visible(fn (Get $get) => $get('conversation_mode') === Store::MODE_KNOWLEDGE)
                     ->label('Instrucciones de pago')
                     ->placeholder("Ej.:\nNequi: 300 000 0000\nDaviplata: 300 000 0000\nLlave: @mitienda")
                     ->helperText('Se envían tal cual al cliente que inicia un pago de una suscripción. Incluye cada método aceptado (Nequi, Daviplata, Llave...).')
@@ -115,12 +115,14 @@ class StoreForm
                     ->maxLength(2000)
                     ->columnSpanFull(),
                 Textarea::make('welcome_message')
+                    ->visible(fn (Get $get) => $get('conversation_mode') === Store::MODE_KNOWLEDGE)
                     ->label('Mensaje de bienvenida (opcional)')
                     ->helperText('Solo en modo conocimiento. Se envía una vez, junto con la primera respuesta, a quien escribe a esta tienda por primera vez: saludo, presentación del asistente y lo que ofrece. Vacío: sin bienvenida.')
                     ->rows(4)
                     ->maxLength(1000)
                     ->columnSpanFull(),
                 Textarea::make('topic_prompt_message')
+                    ->visible(fn (Get $get) => $get('conversation_mode') === Store::MODE_KNOWLEDGE)
                     ->label('Pregunta cuando no se identifica el tema (opcional)')
                     ->placeholder('Ej.: ¿Qué te gustaría conocer?')
                     ->helperText('Solo en modo conocimiento, con varios productos. Si un mensaje no indica de qué tema se trata (por ejemplo, un saludo), el bot hace esta pregunta en lugar de mostrar la lista de productos. Vacío: se muestra la lista.')
@@ -128,6 +130,7 @@ class StoreForm
                     ->maxLength(500)
                     ->columnSpanFull(),
                 Textarea::make('topic_unavailable_message')
+                    ->visible(fn (Get $get) => $get('conversation_mode') === Store::MODE_KNOWLEDGE)
                     ->label('Respuesta cuando no hay información del tema (opcional)')
                     ->placeholder('Ej.: No tengo información sobre eso. ¿Qué más te gustaría conocer?')
                     ->helperText('Solo en modo conocimiento. Se envía cuando preguntan por un tema que la tienda no tiene o que sus fuentes no cubren; en ese caso la muestra gratuita no se gasta. Vacío: respuestas del sistema.')

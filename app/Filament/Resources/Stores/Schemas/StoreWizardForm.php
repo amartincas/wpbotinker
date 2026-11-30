@@ -9,17 +9,11 @@ use Filament\Forms\Components\Textarea;
 use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Schema;
 use App\Factories\AIServiceFactory;
+use App\Models\Store;
 use Illuminate\Validation\Rule;
 
 class StoreWizardForm
 {
-    // Persona templates for system prompts
-    private static array $personaTemplates = [
-        'vendedor' => 'You are a friendly sales assistant for a WhatsApp Bot Store. Your role is to help customers find the perfect solution for their business needs. Be helpful, positive, and focused on selling products that solve their problems.',
-        'soporte' => 'You are a professional customer support agent. Your role is to resolve customer issues quickly and efficiently. Be empathetic, thorough, and always aim to exceed expectations.',
-        'asesor' => 'You are a helpful business advisor. Your role is to provide guidance and recommendations to help clients make informed decisions. Be knowledgeable, friendly, and focus on understanding their needs.',
-    ];
-
     public static function configure(Schema $schema): Schema
     {
         return $schema
@@ -112,11 +106,13 @@ class StoreWizardForm
                         'knowledge' => 'Conocimiento (dominios y temas)',
                     ])
                     ->default('sales')
+                    ->live()
                     ->helperText('En modo conocimiento el bot responde con los temas, productos y fuentes configurados.')
                     ->required()
                     ->columnSpanFull(),
 
                 Textarea::make('payment_instructions')
+                    ->visible(fn (Get $get) => $get('conversation_mode') === Store::MODE_KNOWLEDGE)
                     ->label('Instrucciones de pago')
                     ->placeholder("Ej.:\nNequi: 300 000 0000\nDaviplata: 300 000 0000\nLlave: @mitienda")
                     ->helperText('Se envían tal cual al cliente que inicia un pago de una suscripción. Incluye cada método aceptado (Nequi, Daviplata, Llave...).')
@@ -125,12 +121,14 @@ class StoreWizardForm
                     ->columnSpanFull(),
 
                 Textarea::make('welcome_message')
+                    ->visible(fn (Get $get) => $get('conversation_mode') === Store::MODE_KNOWLEDGE)
                     ->label('Mensaje de bienvenida (opcional)')
                     ->helperText('Solo en modo conocimiento. Se envía una vez, junto con la primera respuesta, a quien escribe a esta tienda por primera vez: saludo, presentación del asistente y lo que ofrece. Vacío: sin bienvenida.')
                     ->rows(4)
                     ->maxLength(1000)
                     ->columnSpanFull(),
                 Textarea::make('topic_prompt_message')
+                    ->visible(fn (Get $get) => $get('conversation_mode') === Store::MODE_KNOWLEDGE)
                     ->label('Pregunta cuando no se identifica el tema (opcional)')
                     ->placeholder('Ej.: ¿Qué te gustaría conocer?')
                     ->helperText('Solo en modo conocimiento, con varios productos. Si un mensaje no indica de qué tema se trata (por ejemplo, un saludo), el bot hace esta pregunta en lugar de mostrar la lista de productos. Vacío: se muestra la lista.')
@@ -138,25 +136,13 @@ class StoreWizardForm
                     ->maxLength(500)
                     ->columnSpanFull(),
                 Textarea::make('topic_unavailable_message')
+                    ->visible(fn (Get $get) => $get('conversation_mode') === Store::MODE_KNOWLEDGE)
                     ->label('Respuesta cuando no hay información del tema (opcional)')
                     ->placeholder('Ej.: No tengo información sobre eso. ¿Qué más te gustaría conocer?')
                     ->helperText('Solo en modo conocimiento. Se envía cuando preguntan por un tema que la tienda no tiene o que sus fuentes no cubren; en ese caso la muestra gratuita no se gasta. Vacío: respuestas del sistema.')
                     ->rows(2)
                     ->maxLength(500)
                     ->columnSpanFull(),
-
-                // === AI PERSONA ===
-                Select::make('personality_type')
-                    ->label('Tipo de personalidad')
-                    ->options([
-                        'vendedor' => 'Sales Representative (Vendedor)',
-                        'soporte' => 'Support Agent (Soporte)',
-                        'asesor' => 'Asesor de negocios',
-                    ])
-                    ->required()
-                    ->helperText('Elige la personalidad que mejor se ajuste a tu caso.')
-                    ->reactive()
-                    ->columnSpan(1),
 
                 Select::make('ai_provider')
                     ->label('Proveedor de IA')
@@ -200,12 +186,8 @@ class StoreWizardForm
                     ->label('System Prompt')
                     ->required()
                     ->rows(6)
-                    ->helperText('Este prompt define cómo se comporta la IA. Se completó automáticamente según la personalidad elegida.')
+                    ->helperText('Este prompt define cómo se comporta la IA.')
                     ->columnSpanFull()
-                    ->default(function (Get $get) {
-                        $personality = $get('personality_type');
-                        return self::$personaTemplates[$personality] ?? '';
-                    })
                     ->reactive(),
             ]);
     }

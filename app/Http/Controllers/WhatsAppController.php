@@ -321,7 +321,7 @@ class WhatsAppController extends Controller
      *     then merge/override with any custom_values supplied by the operator.
      *  4. Call WhatsAppService::sendTemplateMessage().
      *  5. If template is_reengagement, reset the lead status so the
-     *     AIOrchestrator can resume once the customer replies.
+     *     bot (ProcessWhatsAppMessage) can resume once the customer replies.
      *
      * @param  Request      $request
      * @return JsonResponse
@@ -459,7 +459,7 @@ class WhatsAppController extends Controller
         // When an operator sends a re-engagement template (is_reengagement = true),
         // the 24-hour WhatsApp conversation window will reopen once the customer
         // replies. We pre-emptively set the lead back to an active state so the
-        // AIOrchestrator (via ProcessWhatsAppMessage) will resume AI processing
+        // bot (ProcessWhatsAppMessage) will resume AI processing
         // as soon as that reply arrives — without requiring manual intervention.
         if ($template->is_reengagement) {
             $lead->update(['status' => 'waiting_customer']);

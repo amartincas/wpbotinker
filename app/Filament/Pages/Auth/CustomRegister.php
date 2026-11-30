@@ -45,7 +45,6 @@ class CustomRegister extends Register
             // 1. Create the Store with defaults
             $store = Store::create([
                 'name' => $data['store_name'],
-                'personality_type' => 'asesor',
                 'system_prompt' => 'You are a helpful assistant.',
                 'ai_provider' => 'openai',
                 'ai_model' => 'gpt-4o',

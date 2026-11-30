@@ -107,7 +107,7 @@ Each store operates in **complete isolation**:
 │  3. PRODUCT CONTEXT RETRIEVAL (ProductFinder pattern)                │
 │  4. CONVERSATION HISTORY FETCH (last 10 messages)                    │
 │  5. SYSTEM PROMPT PIPELINE (construction & validation)               │
-│  6. AI RESPONSE GENERATION (AIOrchestrator)                          │
+│  6. AI RESPONSE GENERATION (AIServiceFactory)                        │
 │  7. LEAD EXTRACTION (AI + Regex fallback)                            │
 │  8. MESSAGE DISPATCH (WhatsAppService)                               │
 └─────────────────────────────────────────────────────────────────────┘
@@ -1918,8 +1918,7 @@ $ php artisan tinker
 |-------|----------|---------|
 | `ProcessWhatsAppMessage` | `app/Jobs/` | Core message processing job |
 | `WhatsAppService` | `app/Services/` | Meta API integration |
-| `ProductSearchService` | `app/Services/` | Product lookup & FullText search |
-| `AIOrchestrator` | `app/Services/AI/` | System prompt construction, AI routing |
+| `ProductFinderService` | `app/Services/Inventory/` | Product lookup (catalog, Meta ad ID) |
 | `AIServiceFactory` | `app/Factories/` | LLM provider abstraction |
 | `WhatsAppController` | `app/Http/Controllers/` | Webhook entry point |
 

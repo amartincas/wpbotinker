@@ -17,8 +17,6 @@ class StoresTable
             ->columns([
                 TextColumn::make('name')
                     ->searchable(),
-                TextColumn::make('personality_type')
-                    ->badge(),
                 TextColumn::make('ai_provider')
                     ->badge(),
                 TextColumn::make('ai_model')

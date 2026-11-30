@@ -12,8 +12,6 @@ class StoreInfolist
         return $schema
             ->components([
                 TextEntry::make('name'),
-                TextEntry::make('personality_type')
-                    ->badge(),
                 TextEntry::make('system_prompt')
                     ->columnSpanFull(),
                 TextEntry::make('ai_provider')

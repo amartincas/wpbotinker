@@ -51,5 +51,7 @@ it('lets anyone register, creating their own store and a non-admin user', functi
 
     $user = User::where('email', 'nueva@example.com')->sole();
     expect($user->is_super_admin)->toBeFalse()
-        ->and($user->store_id)->toBe(Store::where('name', 'Tienda Nueva')->sole()->id);
+        ->and($user->store_id)->toBe(Store::where('name', 'Tienda Nueva')->sole()->id)
+        // No personality any more: nothing reads it.
+        ->and(Store::where('name', 'Tienda Nueva')->sole()->personality_type)->toBeNull();
 });
