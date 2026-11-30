@@ -82,30 +82,4 @@ class WhatsAppStatusTracker
             'updated_at' => $message->status_updated_at?->toIso8601String(),
         ];
     }
-
-    /**
-     * Get all statuses for multiple messages.
-     * Called by Livewire to fetch all statuses for current conversation.
-     *
-     * @param array $dbMessageIds - Array of database message IDs
-     * @return array - Key: db_message_id, Value: {wamid, status, updated_at}
-     */
-    public static function getMultipleStatuses(array $dbMessageIds): array
-    {
-        if (empty($dbMessageIds)) {
-            return [];
-        }
-
-        return WhatsAppMessage::whereIn('id', $dbMessageIds)
-            ->whereNotNull('status')
-            ->get(['id', 'wamid', 'status', 'status_updated_at'])
-            ->mapWithKeys(fn (WhatsAppMessage $message) => [
-                $message->id => [
-                    'wamid' => $message->wamid,
-                    'status' => $message->status,
-                    'updated_at' => $message->status_updated_at?->toIso8601String(),
-                ],
-            ])
-            ->all();
-    }
 }

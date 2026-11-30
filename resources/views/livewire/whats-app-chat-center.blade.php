@@ -95,13 +95,13 @@
 
             <div style="flex: 1; overflow-y: auto; min-height: 0; background: white;" class="custom-scrollbar">
                 @foreach($conversations as $conversation)
-                    <button wire:click="selectConversation('{{ $conversation->customer_phone }}')"
-                        style="width: 100%; padding: 12px; text-align: left; border: none; border-bottom: 1px solid #f3f4f6; cursor: pointer; {{ $selectedPhone === $conversation->customer_phone ? 'background-color: #f0fdf4;' : 'background: white;' }}">
+                    <button wire:click="selectConversation('{{ $conversation['customer_phone'] }}')"
+                        style="width: 100%; padding: 12px; text-align: left; border: none; border-bottom: 1px solid #f3f4f6; cursor: pointer; {{ $selectedPhone === $conversation['customer_phone'] ? 'background-color: #f0fdf4;' : 'background: white;' }}">
                         <div style="font-size: 14px; font-weight: 500; color: black;">
-                            {{ $conversation->customer_phone }}
+                            {{ $conversation['customer_phone'] }}
                         </div>
                         <div style="font-size: 11px; color: #6b7280;">
-                            {{ \Carbon\Carbon::parse($conversation->last_message_at)->diffForHumans() }}
+                            {{ \Carbon\Carbon::parse($conversation['last_message_at'])->diffForHumans() }}
                         </div>
                     </button>
                 @endforeach
@@ -222,14 +222,14 @@
 
                 {{-- Template list --}}
                 <div style="display: flex; flex-direction: column; gap: 10px;">
-                    @foreach(\App\Models\WhatsAppTemplate::where('store_id', Auth::user()->store_id)->get() as $tpl)
+                    @foreach($modalTemplates as $tpl)
                         <div
                             style="border: 1px solid #e5e7eb; border-radius: 8px; padding: 10px; cursor: pointer; background: white;"
-                            @click="selectTemplate('{{ $tpl->id }}', '{{ $tpl->name }}', {{ Js::from($tpl->parameters_map) }}, {{ $tpl->requires_phone_input ? 'true' : 'false' }})"
+                            @click="selectTemplate('{{ $tpl['id'] }}', '{{ $tpl['name'] }}', {{ Js::from($tpl['parameters_map']) }}, {{ $tpl['requires_phone_input'] ? 'true' : 'false' }})"
                             @mouseenter="$el.style.background='#f9fafb'"
                             @mouseleave="$el.style.background='white'">
-                            <div style="font-weight: bold; font-size: 13px; color: #2563eb;">{{ $tpl->name }}</div>
-                            <div style="font-size: 12px; color: #6b7280; margin-top: 4px;">{{ $tpl->body_preview }}</div>
+                            <div style="font-weight: bold; font-size: 13px; color: #2563eb;">{{ $tpl['name'] }}</div>
+                            <div style="font-size: 12px; color: #6b7280; margin-top: 4px;">{{ $tpl['body_preview'] }}</div>
                         </div>
                     @endforeach
                 </div>

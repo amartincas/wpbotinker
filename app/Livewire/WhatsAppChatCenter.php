@@ -20,9 +20,19 @@ use Livewire\Component;
 
 class WhatsAppChatCenter extends Component
 {
-    // Public properties that Livewire maintains between cycles
-    public $conversations = [];
-    public $messages = [];
+    // Public properties that Livewire maintains between cycles.
+    // The conversation list is kept as plain arrays (customer_phone,
+    // last_message_at): Livewire restores an Eloquent collection by its ids,
+    // and these aggregated rows have none, so the list would be lost on the
+    // 3-second status tick, which does not reload it.
+    public array $conversations = [];
+
+    // Ids of the messages shown: a change scrolls the chat down. The messages
+    // themselves are loaded once per request (loadMessages()), never restored.
+    public array $messageIds = [];
+
+    // The store's templates for the modal, which is wire:ignore: rendered once.
+    public array $modalTemplates = [];
     public ?string $selectedPhone = null;
     public ?int $selectedConversationId = null;
     public bool $botActive = true;
@@ -43,11 +53,32 @@ class WhatsAppChatCenter extends Component
     // (see setSelectedPhone()/render() below).
     public string $pageToken = '';
 
+    /** @var \Illuminate\Database\Eloquent\Collection<int, WhatsAppMessage>|array The open chat's messages, for this request. */
+    protected $messages = [];
+
+    /** The phone $messages and $messageStatuses were loaded for in this request; false when not loaded yet. */
+    protected string|null|false $loadedPhone = false;
+
+    /** The conversation list was loaded in this request. */
+    protected bool $listLoaded = false;
+
+    /** This request is the 3-second status tick: it never reloads the conversation list. */
+    protected bool $statusTick = false;
+
     public function mount()
     {
         $this->pageToken = (string) Str::uuid();
 
         $this->loadConversations();
+
+        $this->modalTemplates = \App\Models\WhatsAppTemplate::where('store_id', Auth::user()?->store_id)->get()
+            ->map(fn (\App\Models\WhatsAppTemplate $template) => [
+                'id' => $template->id,
+                'name' => $template->name,
+                'body_preview' => $template->body_preview,
+                'parameters_map' => $template->parameters_map,
+                'requires_phone_input' => (bool) $template->requires_phone_input,
+            ])->all();
 
         // If superuser, load all stores for the filter dropdown
         if (Auth::user()?->is_super_admin) {
@@ -75,10 +106,32 @@ class WhatsAppChatCenter extends Component
             }
         }
 
-        // Reload conversations on each render to prevent them from disappearing
-        $this->loadConversations();
+        // The conversation list reloads on the 10-second poll and on every
+        // action that has not loaded it yet; the 3-second status tick keeps
+        // it and reloads only the open chat (getMessageStatuses()).
+        if (! $this->listLoaded && ! $this->statusTick) {
+            $this->loadConversations();
+        } elseif ($this->loadedPhone !== $this->selectedPhone) {
+            $this->loadMessages();
+        }
 
-        return view('livewire.whats-app-chat-center');
+        return view('livewire.whats-app-chat-center', ['messages' => $this->messages]);
+    }
+
+    /**
+     * The store the list and the open chat are read from: the operator's
+     * own store; for a super admin, the filtered store, or null for all.
+     * False when an operator has no store (nothing to show).
+     */
+    private function listStoreId(): int|null|false
+    {
+        $user = Auth::user();
+
+        if ($user?->is_super_admin) {
+            return $this->filterStoreId ?: null;
+        }
+
+        return $user?->store_id ?: false;
     }
 
     /**
@@ -153,28 +206,18 @@ class WhatsAppChatCenter extends Component
      */
     public function loadConversations()
     {
+        $this->listLoaded = true;
+
         try {
-            $isSuperAdmin = Auth::user()?->is_super_admin ?? false;
-            
-            // Determine which store(s) to query
-            if ($isSuperAdmin && $this->filterStoreId) {
-                // Superuser with filter applied
-                $storeId = $this->filterStoreId;
-            } elseif (!$isSuperAdmin) {
-                // Regular user - must use their store_id
-                $storeId = Auth::user()?->store_id;
-                
-                if (!$storeId) {
-                    Log::warning('loadConversations: store_id is null for non-admin user', [
-                        'user_id' => Auth::id(),
-                        'user_email' => Auth::user()?->email,
-                    ]);
-                    $this->conversations = [];
-                    return;
-                }
-            } else {
-                // Superuser without filter - see all
-                $storeId = null;
+            $storeId = $this->listStoreId();
+
+            if ($storeId === false) {
+                Log::warning('loadConversations: store_id is null for non-admin user', [
+                    'user_id' => Auth::id(),
+                    'user_email' => Auth::user()?->email,
+                ]);
+                $this->conversations = [];
+                return;
             }
 
             // 1. Load conversations with the date of the last message
@@ -190,46 +233,13 @@ class WhatsAppChatCenter extends Component
                 ->selectRaw('MAX(created_at) as last_message_at')
                 ->groupBy('customer_phone')
                 ->orderBy('last_message_at', 'DESC')
-                ->get();
-
-            Log::debug('loadConversations: Retrieved conversations', [
-                'is_super_admin' => $isSuperAdmin,
-                'store_id' => $storeId,
-                'filter_store_id' => $this->filterStoreId,
-                'count' => count($this->conversations),
-            ]);
+                ->toBase()
+                ->get()
+                ->map(fn ($row) => ['customer_phone' => (string) $row->customer_phone, 'last_message_at' => (string) $row->last_message_at])
+                ->all();
 
             // 2. If a phone is selected, load its messages
-            if ($this->selectedPhone) {
-                $messageQuery = WhatsAppMessage::query()
-                    ->where('customer_phone', (string) $this->selectedPhone);
-                
-                // Apply store filter if needed
-                if ($storeId) {
-                    $messageQuery->where('store_id', $storeId);
-                }
-                
-                $queryMessages = $messageQuery
-                    ->orderBy('created_at', 'asc')
-                    ->get();
-                
-                // Comparar por IDs, no solo por cantidad — dos conversaciones
-                // distintas pueden tener la misma cantidad de mensajes por
-                // coincidencia, y comparar solo el conteo dejaba pegados los
-                // mensajes de la conversación anterior al cambiar de chat.
-                $newIds = $queryMessages->pluck('id')->all();
-                $currentIds = collect($this->messages)->pluck('id')->all();
-
-                if ($newIds !== $currentIds) {
-                    $this->messages = $queryMessages;
-                    $this->dispatch('scroll-down');
-
-                    Log::debug('loadConversations: Messages updated', [
-                        'customer_phone' => $this->selectedPhone,
-                        'message_count' => count($queryMessages),
-                    ]);
-                }
-            }
+            $this->loadMessages();
         } catch (\Exception $e) {
             Log::error('loadConversations Error: ' . $e->getMessage(), [
                 'user_id' => Auth::id(),
@@ -243,6 +253,75 @@ class WhatsAppChatCenter extends Component
     }
 
     /**
+     * The open chat's messages and their delivery statuses, with one query
+     * and from the same store as the list: the statuses are read from these
+     * rows, so they never come from another store's messages to the phone.
+     */
+    private function loadMessages(): void
+    {
+        $this->loadedPhone = $this->selectedPhone;
+        $storeId = $this->listStoreId();
+
+        if (! $this->selectedPhone || $storeId === false) {
+            $this->messages = [];
+            $this->messageStatuses = [];
+
+            return;
+        }
+
+        $query = WhatsAppMessage::query()->where('customer_phone', (string) $this->selectedPhone);
+
+        if ($storeId) {
+            $query->where('store_id', $storeId);
+        }
+
+        $this->messages = $query->orderBy('created_at', 'asc')->get();
+
+        $this->messageStatuses = $this->messages
+            ->filter(fn (WhatsAppMessage $message) => $message->status !== null)
+            ->mapWithKeys(fn (WhatsAppMessage $message) => [
+                $message->id => [
+                    'wamid' => $message->wamid,
+                    'status' => $message->status,
+                    'updated_at' => $message->status_updated_at?->toIso8601String(),
+                ],
+            ])
+            ->all();
+
+        // Comparar por IDs, no solo por cantidad — dos conversaciones
+        // distintas pueden tener la misma cantidad de mensajes por
+        // coincidencia, y comparar solo el conteo dejaba pegados los
+        // mensajes de la conversación anterior al cambiar de chat.
+        $ids = $this->messages->pluck('id')->all();
+
+        if ($ids !== $this->messageIds) {
+            $this->messageIds = $ids;
+            $this->dispatch('scroll-down');
+            $this->touchConversation((string) $this->selectedPhone);
+        }
+    }
+
+    /**
+     * The open chat got new messages between two list refreshes: its date
+     * and position in the list follow them, as a reload would show.
+     */
+    private function touchConversation(string $phone): void
+    {
+        $last = $this->messages->last()?->getRawOriginal('created_at');
+        $index = collect($this->conversations)->search(fn (array $conversation) => $conversation['customer_phone'] === $phone);
+
+        if ($last === null || $index === false || $this->conversations[$index]['last_message_at'] === (string) $last) {
+            return;
+        }
+
+        $this->conversations[$index]['last_message_at'] = (string) $last;
+        $this->conversations = collect($this->conversations)
+            ->sortByDesc('last_message_at')
+            ->values()
+            ->all();
+    }
+
+    /**
      * Select a conversation and load its details
      * Fetches bot_active status from leads table (works for both control records and marketing leads)
      * For superusers, determine the store_id of the conversation
@@ -250,10 +329,7 @@ class WhatsAppChatCenter extends Component
     public function selectConversation(string $phone): void
     {
         $this->setSelectedPhone((string) $phone);
-        $this->loadConversations(); // Force message load
-
-        // Fetch message statuses for this conversation
-        $this->getMessageStatuses();
+        $this->loadConversations(); // The list, the messages and their statuses
 
         $storeId = $this->conversationStoreId((string) $phone);
         $this->selectedStoreId = $storeId;
@@ -283,7 +359,6 @@ class WhatsAppChatCenter extends Component
         }
 
         // Important for JavaScript
-        $this->loadConversations();
         $this->dispatch('scroll-down');
     }
 
@@ -653,24 +728,10 @@ class WhatsAppChatCenter extends Component
      */
     public function getMessageStatuses(): void
     {
-        if (!$this->selectedPhone) {
-            $this->messageStatuses = [];
-            return;
-        }
-
-        // Get all message IDs from the current conversation
-        $messageIds = WhatsAppMessage::where('customer_phone', $this->selectedPhone)
-            ->pluck('id')
-            ->toArray();
-
-        // Fetch all statuses from cache
-        $this->messageStatuses = WhatsAppStatusTracker::getMultipleStatuses($messageIds);
-
-        Log::debug('Message statuses fetched', [
-            'customer_phone' => $this->selectedPhone,
-            'message_count' => count($messageIds),
-            'tracked_count' => count($this->messageStatuses),
-        ]);
+        // The 3-second tick: only the open chat, its new messages and their
+        // statuses (one query); the list waits for the 10-second poll.
+        $this->statusTick = true;
+        $this->loadMessages();
     }
 
 }
