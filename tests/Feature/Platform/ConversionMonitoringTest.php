@@ -414,3 +414,17 @@ describe('the dashboard', function () {
         expect(Cache::has($filter->cacheKey()))->toBeFalse();
     });
 });
+
+describe('the prospect list and the «Ver» of the other widgets', function () {
+    it('is loaded with the page, so a «Ver» never reaches it before it is built', function () {
+        expect(ConversionProspectsTable::isLazy())->toBeFalse();
+    });
+
+    it('takes a group that arrives before its table is built, without failing', function () {
+        // As in production: the event reached a list whose table was not built yet.
+        $list = new ConversionProspectsTable;
+        $list->showGroup('lost:respondieron_inicial');
+
+        expect($list->group)->toBe('lost:respondieron_inicial');
+    });
+});

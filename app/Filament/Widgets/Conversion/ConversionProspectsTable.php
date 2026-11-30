@@ -24,6 +24,10 @@ class ConversionProspectsTable extends TableWidget
 
     protected static bool $isDiscovered = false;
 
+    // Loaded with the page, never when scrolled into view: the other widgets'
+    // «Ver» send it a group at any moment, also before the list is in view.
+    protected static bool $isLazy = false;
+
     protected int|string|array $columnSpan = 'full';
 
     /** A ConversionReport::group(). */
@@ -39,7 +43,12 @@ class ConversionProspectsTable extends TableWidget
     public function showGroup(string $group): void
     {
         $this->group = $group;
-        $this->resetPage();
+
+        // A group that arrives before the table is built (a lazy load still
+        // pending) opens on its first page anyway: nothing to reset.
+        if (isset($this->table)) {
+            $this->resetPage();
+        }
     }
 
     public function table(Table $table): Table
