@@ -123,6 +123,21 @@ describe('the entry stamp', function () {
             ->and($state->entry_stamped_at)->not->toBeNull();
     });
 
+    it('records when the presentation went out, once, and nothing when there is none', function () {
+        fetSay('Quiero conocer el asesor', 'wamid.in.1');
+        $sent = fetState()->opening_sent_at;
+
+        fetSay('Cuéntame más', 'wamid.in.2');
+
+        $silent = fetProduct($this->store, 'Sin presentación', null);
+        app(SalesFunnelVersions::class)->publish($silent, GuidedFunnel::definition('INSTRUCCION', 2));
+        fetSay('¿Cómo funciona?', 'wamid.in.3', product: $silent);
+
+        expect($sent)->not->toBeNull()
+            ->and(fetState()->opening_sent_at)->toBe($sent)
+            ->and(fetState($silent)->opening_sent_at)->toBeNull();
+    });
+
     it('never stamps again: a later message, a retry of the entry or another call', function () {
         fetSay('Quiero conocer el asesor', 'wamid.in.1', ['source_id' => '120211', 'source_type' => 'ad']);
         $first = fetState()->only(['entry_sales_funnel_id', 'entry_message_id', 'entry_wamid', 'entry_prior_user_messages', 'entry_referral_source_id', 'entry_stamped_at']);

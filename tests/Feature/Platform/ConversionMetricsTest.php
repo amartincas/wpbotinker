@@ -281,53 +281,13 @@ it('marks the cohort incomplete until its 9 days are over', function () {
         ->and(cmReport([], '2026-12-03 05:00:00')->summary()['cohorte'])->toBe('completa');
 });
 
-it('builds the funnel by stage', function () {
-    cmCohort();
-
-    expect(cmReport()->funnel())->toBe([
-        ['stage' => 'prospectos', 'label' => 'Prospectos', 'count' => 18, 'of_previous' => null, 'of_prospects' => 100.0],
-        // P1 and P9 wrote after their entry; so did P3, from its second conversation.
-        ['stage' => 'respondieron', 'label' => 'Respondieron', 'count' => 3, 'of_previous' => 16.67, 'of_prospects' => 16.67],
-        ['stage' => 'eligieron_plan_7d', 'label' => 'Eligieron plan', 'count' => 9, 'of_previous' => 300.0, 'of_prospects' => 50.0],
-        ['stage' => 'enviaron_comprobante_7d', 'label' => 'Enviaron comprobante', 'count' => 7, 'of_previous' => 77.78, 'of_prospects' => 38.89],
-        ['stage' => 'pagos_confirmados_7d', 'label' => 'Pago confirmado', 'count' => 1, 'of_previous' => 14.29, 'of_prospects' => 5.56],
-    ]);
-});
-
-it('groups the entries by local day and in blocks of three days, with their maturity', function () {
-    cmCohort();
-
-    $daily = collect(cmReport()->daily('America/Bogota'))->keyBy('key');
-    $blocks = cmReport([], '2026-11-25 12:00:00')->blocks('America/Bogota');
-
-    expect($daily)->toHaveCount(14)
-        ->and($daily['2026-11-13']['prospects'])->toBe(3)
-        ->and($daily['2026-11-11']['conversion'])->toBe(100.0)
-        // Bogotá days (UTC-5): 10-12/11, 13-15/11, 16-18/11, 19-21/11, 22-23/11.
-        ->and(array_column($blocks, 'prospects'))->toBe([3, 10, 4, 1, 0])
-        ->and(array_column($blocks, 'mature'))->toBe([true, true, false, false, false])
-        ->and(array_column($blocks, 'conversion'))->toBe([33.33, 0.0, null, null, null])
-        ->and($blocks[4]['from'])->toBe('2026-11-22')
-        ->and($blocks[4]['to'])->toBe('2026-11-23');
-});
-
-it('lists the prospects lost at each stage', function () {
-    cmCohort();
-
-    $lost = fn (string $loss) => cmReport()->lostAt($loss)->pluck('phone')->sort()->values()->all();
-
-    expect($lost(ConversionReport::LOSS_NO_PLAN))->toBe(['573000000009'])
-        ->and($lost(ConversionReport::LOSS_NO_RECEIPT))->toBe(['573000000002', '573000000007'])
-        ->and($lost(ConversionReport::LOSS_NOT_CONFIRMED))->toBe(['573000000003', '573000000004', '573000000005', '573000000006', '573000000017', '573000000018']);
-});
-
 it('caches the measurement as plain values and gives the same prospects back', function () {
     cmCohort();
     $filter = cmReport()->filter;
 
     $cached = app(ConversionMetrics::class)->cachedReport($filter);
 
-    expect(Cache::get($filter->cacheKey())[0])->toBeArray()
+    expect(Cache::get($filter->cacheKey())['rows'][0])->toBeArray()
         ->and($cached->prospects->map->toArray()->all())->toBe(app(ConversionMetrics::class)->prospects($filter)->map->toArray()->all());
 });
 
@@ -350,7 +310,7 @@ it('prints the same columns from the command line, read only', function () {
     $this->artisan('botinker:conversion', ['--store' => $this->store->id])->assertExitCode(2);
 });
 
-it('reads no message after the period plus 7 days nor payment after the period plus 30', function () {
+it('keeps the validated columns while reading what happened up to now', function () {
     cmCohort();
     $before = cmReport()->summary();
 
@@ -368,7 +328,8 @@ it('reads no message after the period plus 7 days nor payment after the period p
     $payments = $queries->first(fn (array $q) => str_contains($q['query'], 'from "payments"'));
 
     expect(array_diff_key($after, ['cohorte' => true]))->toBe(array_diff_key($before, ['cohorte' => true]))
-        ->and(collect($messages['bindings'])->map(fn ($b) => (string) $b)->all())->toContain('2026-12-01 05:00:00')
+        // The monitoring numbers need everything up to the measurement; the windowed columns ignore it.
+        ->and(collect($messages['bindings'])->map(fn ($b) => (string) $b)->all())->toContain('2027-01-15 12:00:01')
         ->and(collect($payments['bindings'])->map(fn ($b) => (string) $b)->all())->toContain('2026-11-10 05:00:00')
-        ->and(collect($payments['bindings'])->map(fn ($b) => (string) $b)->all())->toContain('2026-12-24 05:00:00');
+        ->and(collect($payments['bindings'])->map(fn ($b) => (string) $b)->all())->toContain('2027-01-15 12:00:01');
 });

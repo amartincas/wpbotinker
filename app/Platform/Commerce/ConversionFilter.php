@@ -3,6 +3,7 @@
 namespace App\Platform\Commerce;
 
 use Carbon\CarbonImmutable;
+use Carbon\CarbonInterface;
 use InvalidArgumentException;
 
 /**
@@ -20,6 +21,13 @@ final class ConversionFilter
     public const ENTRY_AMBIGUOUS = 'ambigua';
 
     public const ENTRY_NO_MESSAGE = 'anomalia_sin_mensaje';
+
+    /** The periods the dashboard offers (periodDays()). */
+    public const PERIOD_TODAY = 'hoy';
+
+    public const PERIOD_YESTERDAY = 'ayer';
+
+    public const PERIOD_RANGE = 'rango';
 
     /**
      * @param  list<string>  $internalPhones  digits only, with the country code
@@ -54,6 +62,24 @@ final class ConversionFilter
         $to = CarbonImmutable::parse($lastDay, $timezone)->startOfDay()->addDay()->utc();
 
         return new self($storeId, $productId, $from, $to, $version, $entryType, $internalPhones);
+    }
+
+    /**
+     * The first and last local day of a period: today or yesterday in the
+     * time zone, or the range given (both days needed). Null while the
+     * period cannot be read.
+     *
+     * @return array{0: string, 1: string}|null
+     */
+    public static function periodDays(?string $period, ?string $firstDay, ?string $lastDay, string $timezone, ?CarbonInterface $now = null): ?array
+    {
+        $today = CarbonImmutable::instance($now ?? now())->setTimezone($timezone)->startOfDay();
+
+        return match ($period) {
+            self::PERIOD_TODAY => [$today->toDateString(), $today->toDateString()],
+            self::PERIOD_YESTERDAY => [$today->subDay()->toDateString(), $today->subDay()->toDateString()],
+            default => filled($firstDay) && filled($lastDay) ? [(string) $firstDay, (string) $lastDay] : null,
+        };
     }
 
     /** The key a cached measurement of this filter is kept under. */

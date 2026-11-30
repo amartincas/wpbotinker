@@ -304,6 +304,19 @@ class SalesFunnelRunner
     }
 
     /**
+     * The presentation went out (FunnelStates::markOpeningSent()): for the
+     * conversion dashboard only. A failure is logged, never fails the job.
+     */
+    public function markOpeningSent(Conversation $conversation, Product $product): void
+    {
+        try {
+            $this->states->markOpeningSent($conversation, $product);
+        } catch (Throwable $e) {
+            Log::error('FUNNEL_OPENING_NOT_MARKED', ['conversation_id' => $conversation->id, 'product_id' => $product->id, 'error' => $e::class]);
+        }
+    }
+
+    /**
      * A stage reached after a reply: a message stage goes out in that same
      * reply, so the customer never gets two messages in a row.
      */

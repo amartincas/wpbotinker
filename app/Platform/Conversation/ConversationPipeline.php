@@ -414,6 +414,7 @@ class ConversationPipeline
 
             // The opening's text went out and the funnel started: its audio and follow-up, if configured.
             if ($step->isOpening) {
+                $this->funnels->markOpeningSent($conversation, $product);
                 $this->deliverOpeningAudio($store, $conversation, $from, $product, $domain->key());
             }
 

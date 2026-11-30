@@ -288,7 +288,7 @@ describe('the exports', function () {
 
     it('download the dashboard\'s prospects, masked, and its columns', function () {
         $this->actingAs($this->operator);
-        $filters = ['product_id' => $this->product->id, 'from' => '2026-11-10', 'until' => '2026-11-23'];
+        $filters = ['product_id' => $this->product->id, 'period' => 'rango', 'from' => '2026-11-10', 'until' => '2026-11-23'];
 
         Livewire::test(ConversionDashboard::class, ['filters' => $filters])
             ->callAction('exportProspects')
@@ -298,7 +298,7 @@ describe('the exports', function () {
 
         expect($csv)->toContain('57******0001')
             ->and($csv)->not->toContain('573005550001')
-            ->and(str_getcsv(strtok($csv, "\n")))->toBe(['telefono', 'entrada', 'version', 'tipo_entrada', 'instrumentada', 'origen_tipo', 'origen_id', 'respondio', 'plan_7d', 'comprobante_7d', 'estado', 'madura']);
+            ->and(str_getcsv(strtok($csv, "\n")))->toBe(['telefono', 'entrada', 'version', 'tipo_entrada', 'instrumentada', 'origen_tipo', 'origen_id', 'respondio', 'plan_7d', 'comprobante_7d', 'estado', 'madura', 'expuesto_oferta', 'presentacion', 'eligio_plan', 'envio_comprobante', 'pago_confirmado', 'estado_actual']);
 
         Livewire::test(ConversionDashboard::class, ['filters' => $filters])->callAction('exportSummary')->assertFileDownloaded();
     });
@@ -306,10 +306,10 @@ describe('the exports', function () {
     it('download nothing while a filter is missing', function () {
         $this->actingAs($this->operator);
 
-        Livewire::test(ConversionDashboard::class, ['filters' => ['product_id' => $this->product->id, 'from' => '2026-11-10']])
+        Livewire::test(ConversionDashboard::class, ['filters' => ['product_id' => $this->product->id, 'period' => 'rango', 'from' => '2026-11-10']])
             ->callAction('exportProspects')
             ->assertNoFileDownloaded()
-            ->assertNotified('Falta la fecha «Entradas hasta (incluido)».');
+            ->assertNotified('Falta la fecha «Hasta (incluido)».');
     });
 
     it('download the comparison', function () {

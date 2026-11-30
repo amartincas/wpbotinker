@@ -22,7 +22,7 @@ class ConversionCsv
 
     public function prospects(ConversionReport $report, string $timezone, bool $mask = true): string
     {
-        $rows = [['telefono', 'entrada', 'version', 'tipo_entrada', 'instrumentada', 'origen_tipo', 'origen_id', 'respondio', 'plan_7d', 'comprobante_7d', 'estado', 'madura']];
+        $rows = [['telefono', 'entrada', 'version', 'tipo_entrada', 'instrumentada', 'origen_tipo', 'origen_id', 'respondio', 'plan_7d', 'comprobante_7d', 'estado', 'madura', 'expuesto_oferta', 'presentacion', 'eligio_plan', 'envio_comprobante', 'pago_confirmado', 'estado_actual']];
 
         foreach ($report->prospects->sortBy(fn (ConversionProspect $p) => $p->enteredAt->getTimestamp()) as $p) {
             $rows[] = [
@@ -38,6 +38,13 @@ class ConversionCsv
                 $p->receipt7d ? 1 : 0,
                 $p->status(),
                 $p->isMature($report->now) ? 1 : 0,
+                // Observed up to the measurement, no window (the dashboard's monitoring numbers).
+                $p->exposed() ? 1 : 0,
+                $p->presentationAt === null ? 0 : ($p->presentationDeduced ? 'deducida' : 1),
+                $p->planObserved ? 1 : 0,
+                $p->receiptObserved ? 1 : 0,
+                $p->paidObserved ? 1 : 0,
+                $p->currentState($report->now, ConversionReport::inactiveHours()),
             ];
         }
 

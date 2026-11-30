@@ -272,6 +272,20 @@ return [
             fn (string $phone) => preg_replace('/[^0-9]/', '', $phone),
             explode(',', (string) env('BOTINKER_INTERNAL_PHONES', '')),
         ))),
+        // The dashboard re-reads its numbers this often (seconds): its cache lasts as long.
+        'refresh_seconds' => (int) env('BOTINKER_CONVERSION_REFRESH_SECONDS', 60),
+        // A prospect without a payment in play who has not written for this long
+        // shows as "sin actividad reciente" (never as lost: it may write again).
+        'inactive_after_hours' => (int) env('BOTINKER_CONVERSION_INACTIVE_HOURS', 24),
+        // Below this many prospects exposed to the offer, the rate carries a
+        // "muestra pequeña" warning. Only a warning: nothing is ever hidden.
+        'small_sample' => (int) env('BOTINKER_CONVERSION_SMALL_SAMPLE', 30),
+        // The UTC instant presentations began to be recorded (the deploy that
+        // added conversation_funnel_states.opening_sent_at), e.g.
+        // 2026-12-01T15:00:00Z. Only an entry before it without a record has
+        // its presentation deduced (and shown as deduced); one from then on
+        // without a record got none. Fixed once set; empty: nothing deduced.
+        'presentation_deduction_cutoff' => env('BOTINKER_CONVERSION_PRESENTATION_DEDUCTION_CUTOFF'),
     ],
 
 ];

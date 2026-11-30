@@ -100,6 +100,20 @@ class FunnelStates
             ]) === 1;
     }
 
+    /**
+     * The product's presentation went out to the conversation: written once,
+     * on the state its turn left (a later presentation keeps the first time).
+     *
+     * @return bool whether this call wrote it
+     */
+    public function markOpeningSent(Conversation $conversation, Product $product): bool
+    {
+        return ConversationFunnelState::where('conversation_id', $conversation->id)
+            ->where('product_id', $product->id)
+            ->whereNull('opening_sent_at')
+            ->update(['opening_sent_at' => now()]) === 1;
+    }
+
     public function find(Conversation $conversation, Product $product): ?ConversationFunnelState
     {
         return ConversationFunnelState::where('conversation_id', $conversation->id)->where('product_id', $product->id)->first();

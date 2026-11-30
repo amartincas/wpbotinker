@@ -7,28 +7,42 @@ use Illuminate\Support\Collection;
 
 /**
  * The aggregates of a conversion measurement, all computed from its
- * prospects. A rate is only read from mature prospects (their 9 days are
- * over); before that the numbers are observed, not final.
+ * prospects. summary() keeps the validated query's windowed columns (its
+ * rate is final once the cohort is complete); the journey, replies, states,
+ * acquisition and days are what has been observed up to now, shown from the
+ * first prospect on, with no window.
  */
 final class ConversionReport
 {
-    public const LOSS_NO_REPLY = 'sin_respuesta';
+    /** The journey's stages: key => [label, area]. */
+    public const STAGES = [
+        'prospectos' => ['Prospectos registrados', 'adquisicion'],
+        'mensaje_inicial' => ['Recibieron el mensaje inicial', 'comercial'],
+        'respondieron_inicial' => ['Respondieron al mensaje inicial', 'comercial'],
+        'presentacion' => ['Recibieron la presentación comercial', 'comercial'],
+        'respondieron_presentacion' => ['Respondieron a la presentación', 'comercial'],
+        'plan' => ['Eligieron un plan', 'comercial'],
+        'comprobante' => ['Enviaron comprobante', 'comercial'],
+        'pago' => ['Pago confirmado', 'comercial'],
+    ];
 
-    public const LOSS_NO_PLAN = 'sin_plan';
-
-    public const LOSS_NO_RECEIPT = 'sin_comprobante';
-
-    public const LOSS_NOT_CONFIRMED = 'sin_confirmacion';
-
-    public const LOSSES = [self::LOSS_NO_REPLY, self::LOSS_NO_PLAN, self::LOSS_NO_RECEIPT, self::LOSS_NOT_CONFIRMED];
+    public const STATE_LABELS = [
+        ConversionProspect::STATE_ACTIVE => 'Avanzando',
+        ConversionProspect::STATE_PAYMENT_PENDING => 'Plan elegido, pago pendiente',
+        ConversionProspect::STATE_IN_REVIEW => 'Comprobante en revisión',
+        ConversionProspect::STATE_PAID => 'Pago confirmado',
+        ConversionProspect::STATE_INACTIVE => 'Sin actividad reciente',
+    ];
 
     /**
      * @param  Collection<int, ConversionProspect>  $prospects
+     * @param  int|null  $conversationsStarted  the store's conversations started in the period (ConversionMetrics::conversationsStarted())
      */
     public function __construct(
         public readonly ConversionFilter $filter,
         public readonly CarbonImmutable $now,
         public readonly Collection $prospects,
+        public readonly ?int $conversationsStarted = null,
     ) {}
 
     /** Every entry's windows are over: the period's end plus 9 days has passed. */
@@ -87,101 +101,252 @@ final class ConversionReport
     }
 
     /**
-     * Prospect → replied → plan → receipt → confirmed payment, each with its
-     * share of the previous stage and of all the prospects.
+     * The commercial journey of the period's prospects, as observed up to
+     * now (no window): each stage with how many reached it, their share of
+     * the prospects and of the stage before, and how many did not go on from
+     * that stage. The replies are milestones, not purchase steps: a stage may
+     * hold someone the stage before does not (then nobody is lost there).
      *
-     * @return list<array{stage: string, label: string, count: int, of_previous: float|null, of_prospects: float|null}>
+     * The presentation's stage also says how many were recorded and how many
+     * deduced (an entry from before recording began): they add up to its count.
+     *
+     * @return list<array{stage: string, label: string, area: string, count: int, of_total: float|null, of_previous: float|null, lost: int|null, lost_pct: float|null, recorded: int|null, deduced: int|null}>
      */
-    public function funnel(): array
+    public function journey(): array
     {
-        $stages = [
-            ['prospectos', 'Prospectos', fn () => true],
-            ['respondieron', 'Respondieron', fn (ConversionProspect $p) => $p->replied],
-            ['eligieron_plan_7d', 'Eligieron plan', fn (ConversionProspect $p) => $p->plan7d],
-            ['enviaron_comprobante_7d', 'Enviaron comprobante', fn (ConversionProspect $p) => $p->receipt7d],
-            ['pagos_confirmados_7d', 'Pago confirmado', fn (ConversionProspect $p) => $p->paid()],
-        ];
-
         $total = $this->prospects->count();
         $previous = null;
         $rows = [];
 
-        foreach ($stages as [$key, $label, $test]) {
-            $count = $this->prospects->filter($test)->count();
-            $rows[] = ['stage' => $key, 'label' => $label, 'count' => $count, 'of_previous' => $previous === null ? null : self::rate($count, $previous), 'of_prospects' => self::rate($count, $total)];
+        foreach (self::STAGES as $key => [$label, $area]) {
+            $count = $this->group('stage:'.$key)->count();
+            $lost = $previous === null ? null : $this->group('lost:'.$key)->count();
+            $rows[] = [
+                'stage' => $key,
+                'label' => $label,
+                'area' => $area,
+                'count' => $count,
+                'of_total' => self::rate($count, $total),
+                'of_previous' => $previous === null ? null : self::rate($count, $previous),
+                'lost' => $lost,
+                'lost_pct' => $previous === null ? null : self::rate((int) $lost, $previous),
+            ] + $this->presentationSplit($key === 'presentacion' ? 'stage:presentacion' : null);
             $previous = $count;
         }
 
         return $rows;
     }
 
+    /** The stage where most prospects did not go on, if any was lost. */
+    public function biggestLoss(): ?string
+    {
+        $worst = collect($this->journey())->filter(fn (array $row) => ($row['lost'] ?? 0) > 0)->sortByDesc('lost')->first();
+
+        return $worst['stage'] ?? null;
+    }
+
     /**
-     * The period by local days of entry, empty days included.
+     * Replies to the bot's first message after the entry and to the
+     * presentation: who got it, who wrote after it, who has not yet.
      *
-     * @return list<array<string, mixed>>
+     * @return array{rows: list<array<string, mixed>>, replied_without_plan: int}
+     */
+    public function responses(): array
+    {
+        $row = function (string $key, string $label, string $received, string $replied) {
+            $got = $this->group('stage:'.$received)->count();
+            $answered = $this->group('stage:'.$replied)->count();
+
+            return ['key' => $key, 'label' => $label, 'received' => $got, 'replied' => $answered, 'not_replied' => $got - $answered, 'rate' => self::rate($answered, $got),
+                'replied_group' => 'stage:'.$replied, 'not_replied_group' => 'lost:'.$replied]
+                + $this->presentationSplit($received === 'presentacion' ? 'stage:presentacion' : null);
+        };
+
+        return [
+            'rows' => [
+                $row('inicial', 'Mensaje inicial', 'mensaje_inicial', 'respondieron_inicial'),
+                $row('presentacion', 'Presentación comercial', 'presentacion', 'respondieron_presentacion'),
+            ],
+            'replied_without_plan' => $this->group('lost:plan')->count(),
+        ];
+    }
+
+    /**
+     * Where the prospects came from: the store's new conversations (a
+     * conversation has no product when it starts) and, for entries recorded
+     * since the instrumentation, Meta's Click-to-WhatsApp referral. Ad clicks
+     * are not known: no Meta Ads source is connected.
+     *
+     * @return array<string, mixed>
+     */
+    public function acquisition(): array
+    {
+        $instrumented = $this->prospects->filter(fn (ConversionProspect $p) => $p->instrumented);
+
+        return [
+            'conversations' => $this->conversationsStarted,
+            'prospects' => $this->prospects->count(),
+            'from_ads' => $instrumented->where('referralSourceType', 'ad')->count(),
+            'from_posts' => $instrumented->where('referralSourceType', 'post')->count(),
+            'without_referral' => $instrumented->filter(fn (ConversionProspect $p) => $p->referralSourceType === null)->count(),
+            'not_instrumented' => $this->prospects->count() - $instrumented->count(),
+            'top_ads' => $instrumented->where('referralSourceType', 'ad')->countBy('referralSourceId')->sortDesc()->take(5)->all(),
+        ];
+    }
+
+    /**
+     * Both conversion rates. Observed: confirmed payments so far among the
+     * prospects exposed to the offer, with those still in process apart (not
+     * counted as lost). Validated: the windowed cohort rate of summary().
+     *
+     * @return array<string, mixed>
+     */
+    public function conversion(): array
+    {
+        $exposed = $this->prospects->filter(fn (ConversionProspect $p) => $p->exposed());
+        $paid = $exposed->filter(fn (ConversionProspect $p) => $p->paidObserved)->count();
+        $open = $exposed->reject(fn (ConversionProspect $p) => $p->paidObserved);
+        $inactive = $open->filter(fn (ConversionProspect $p) => $p->currentState($this->now, self::inactiveHours()) === ConversionProspect::STATE_INACTIVE)->count();
+        $summary = $this->summary();
+
+        return [
+            'exposed' => $exposed->count(),
+            'paid' => $paid,
+            'rate' => self::rate($paid, $exposed->count()),
+            'in_process' => $open->count() - $inactive,
+            'without_activity' => $inactive,
+            'small_sample' => $exposed->count() < self::smallSample(),
+            'validated_paid' => $summary['pagos_confirmados_7d'],
+            'validated_rate' => $summary['conversion_general_pct'],
+            'validated_complete' => $this->isComplete(),
+        ];
+    }
+
+    /** @return array<string, int> each current state (ConversionProspect::STATES) and its prospects */
+    public function currentStates(): array
+    {
+        $counts = array_fill_keys(ConversionProspect::STATES, 0);
+
+        foreach ($this->prospects as $prospect) {
+            $counts[$prospect->currentState($this->now, self::inactiveHours())]++;
+        }
+
+        return $counts;
+    }
+
+    /**
+     * The period by local day of entry, empty days included, as observed so
+     * far: a presentation of the same numbers, no window and no maturity.
+     *
+     * @return list<array{key: string, prospects: int, exposed: int, plans: int, receipts: int, paid: int, conversion: float|null}>
      */
     public function daily(string $timezone): array
     {
-        return $this->buckets($timezone, 1);
+        $rows = [];
+
+        for ($day = $this->filter->from->setTimezone($timezone)->startOfDay(); $day->utc()->lt($this->filter->to); $day = $day->addDay()) {
+            $from = $day->utc();
+            $to = $day->addDay()->utc();
+            $in = $this->prospects->filter(fn (ConversionProspect $p) => $p->enteredAt->gte($from) && $p->enteredAt->lt($to));
+            $exposed = $in->filter(fn (ConversionProspect $p) => $p->exposed())->count();
+            $paid = $in->filter(fn (ConversionProspect $p) => $p->paidObserved && $p->exposed())->count();
+
+            $rows[] = [
+                'key' => $day->toDateString(),
+                'prospects' => $in->count(),
+                'exposed' => $exposed,
+                'plans' => $in->filter(fn (ConversionProspect $p) => $p->planObserved)->count(),
+                'receipts' => $in->filter(fn (ConversionProspect $p) => $p->receiptObserved)->count(),
+                'paid' => $in->filter(fn (ConversionProspect $p) => $p->paidObserved)->count(),
+                'conversion' => self::rate($paid, $exposed),
+            ];
+        }
+
+        return $rows;
     }
 
     /**
-     * The period in blocks of three local days of entry, from its first day.
-     *
-     * @return list<array<string, mixed>>
-     */
-    public function blocks(string $timezone, int $days = 3): array
-    {
-        return $this->buckets($timezone, $days);
-    }
-
-    /**
-     * The prospects lost at a stage, mature or not (a young one may still go on).
+     * The prospects behind a number: "stage:<key>" reached it, "lost:<key>"
+     * reached the stage before and not this one, "state:<state>" are in that
+     * state now, "exposed" saw the offer.
      *
      * @return Collection<int, ConversionProspect>
      */
-    public function lostAt(string $loss): Collection
+    public function group(string $group): Collection
     {
-        return $this->prospects->filter(fn (ConversionProspect $p) => match ($loss) {
-            self::LOSS_NO_REPLY => ! $p->replied && ! $p->plan7d,
-            self::LOSS_NO_PLAN => $p->replied && ! $p->plan7d,
-            self::LOSS_NO_RECEIPT => $p->plan7d && ! $p->receipt7d,
-            self::LOSS_NOT_CONFIRMED => $p->receipt7d && ! $p->paid(),
+        [$kind, $key] = array_pad(explode(':', $group, 2), 2, '');
+        $stages = array_keys(self::STAGES);
+        $position = array_search($key, $stages, true);
+
+        return $this->prospects->filter(fn (ConversionProspect $p) => match ($kind) {
+            'stage' => $position !== false && self::reached($p, $key),
+            'lost' => $position !== false && $position > 0 && self::reached($p, $stages[$position - 1]) && ! self::reached($p, $key),
+            'state' => $p->currentState($this->now, self::inactiveHours()) === $key,
+            'exposed' => $p->exposed(),
             default => false,
         })->values();
     }
 
     /**
-     * @return list<array<string, mixed>>
+     * A group's presentations, recorded and deduced; nulls for any other group.
+     *
+     * @return array{recorded: int|null, deduced: int|null}
      */
-    private function buckets(string $timezone, int $days): array
+    private function presentationSplit(?string $group): array
     {
-        $start = $this->filter->from->setTimezone($timezone)->startOfDay();
-        $rows = [];
-
-        for ($day = $start; $day->utc()->lt($this->filter->to); $day = $day->addDays($days)) {
-            $from = $day->utc();
-            $to = $day->addDays($days)->utc();
-            $to = $to->gt($this->filter->to) ? $this->filter->to : $to;
-            $in = $this->prospects->filter(fn (ConversionProspect $p) => $p->enteredAt->gte($from) && $p->enteredAt->lt($to));
-            $paid = $in->filter(fn (ConversionProspect $p) => $p->paid())->count();
-            $mature = $this->now->gte($to->addDays(ConversionMetrics::MATURITY_DAYS));
-
-            $rows[] = [
-                'key' => $day->toDateString(),
-                'from' => $day->toDateString(),
-                'to' => $to->setTimezone($timezone)->subSecond()->toDateString(),
-                'prospects' => $in->count(),
-                'plans' => $in->filter(fn (ConversionProspect $p) => $p->plan7d)->count(),
-                'receipts' => $in->filter(fn (ConversionProspect $p) => $p->receipt7d)->count(),
-                'paid' => $paid,
-                'mature' => $mature,
-                // Only a mature bucket has a rate: a younger one may still convert.
-                'conversion' => $mature ? self::rate($paid, $in->count()) : null,
-            ];
+        if ($group === null) {
+            return ['recorded' => null, 'deduced' => null];
         }
 
-        return $rows;
+        $people = $this->group($group);
+        $deduced = $people->filter(fn (ConversionProspect $p) => $p->presentationDeduced)->count();
+
+        return ['recorded' => $people->count() - $deduced, 'deduced' => $deduced];
+    }
+
+    /** What a group() is, in words. */
+    public static function groupLabel(string $group): string
+    {
+        [$kind, $key] = array_pad(explode(':', $group, 2), 2, '');
+
+        return match ($kind) {
+            'stage' => self::STAGES[$key][0] ?? $group,
+            'lost' => isset(self::STAGES[$key]) ? 'No avanzaron a: '.mb_strtolower(self::STAGES[$key][0]) : $group,
+            'state' => self::STATE_LABELS[$key] ?? $group,
+            'exposed' => 'Expuestos a la oferta',
+            default => $group,
+        };
+    }
+
+    public static function inactiveHours(): int
+    {
+        return max(1, (int) config('botinker.conversion_metrics.inactive_after_hours', 24));
+    }
+
+    public static function smallSample(): int
+    {
+        return max(0, (int) config('botinker.conversion_metrics.small_sample', 30));
+    }
+
+    /** The last stage of the journey the prospect reached. */
+    public static function furthestStage(ConversionProspect $p): string
+    {
+        return collect(array_reverse(array_keys(self::STAGES)))->first(fn (string $stage) => self::reached($p, $stage));
+    }
+
+    private static function reached(ConversionProspect $p, string $stage): bool
+    {
+        return match ($stage) {
+            'prospectos' => true,
+            'mensaje_inicial' => $p->initialAt !== null,
+            'respondieron_inicial' => $p->repliedInitial,
+            'presentacion' => $p->presentationAt !== null,
+            'respondieron_presentacion' => $p->repliedPresentation,
+            'plan' => $p->planObserved,
+            'comprobante' => $p->receiptObserved,
+            'pago' => $p->paidObserved,
+            default => false,
+        };
     }
 
     /** MariaDB's ROUND(100 * a / b, 2): the division keeps 4 decimals first. Null without a base. */

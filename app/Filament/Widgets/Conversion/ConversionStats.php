@@ -2,9 +2,13 @@
 
 namespace App\Filament\Widgets\Conversion;
 
+use App\Filament\Pages\ConversionDashboard;
+use App\Platform\Commerce\ConversionMetrics;
+use App\Platform\Commerce\ConversionProspect;
 use Filament\Widgets\StatsOverviewWidget;
 use Filament\Widgets\StatsOverviewWidget\Stat;
 
+/** The main indicators of the period, as observed up to now, and both conversion rates. */
 class ConversionStats extends StatsOverviewWidget
 {
     use ReadsConversionReport;
@@ -13,32 +17,54 @@ class ConversionStats extends StatsOverviewWidget
 
     protected int|string|array $columnSpan = 'full';
 
+    protected ?string $heading = 'Indicadores principales';
+
+    protected function getDescription(): ?string
+    {
+        $report = $this->conversionReport();
+
+        return $report === null
+            ? null
+            : 'Actualizado a las '.$report->now->setTimezone(ConversionDashboard::timezone())->format('H:i:s').' · se actualiza cada '.ConversionMetrics::refreshSeconds().' s.';
+    }
+
     protected function getStats(): array
     {
         $report = $this->conversionReport();
 
         if ($report === null) {
-            return [Stat::make($this->notMeasuredMessage(), '—')->description('La conversión se mide por producto y período, nunca sumando varios.')];
+            return [Stat::make($this->notMeasuredMessage(), '—')->description('La conversión se mide por producto, nunca sumando varios.')];
         }
 
         $s = $report->summary();
-        $complete = $report->isComplete();
-        $state = $complete ? 'Cohorte madura' : 'Observado: final desde el '.$this->finalFrom($report);
+        $c = $report->conversion();
+        $prospects = $report->prospects;
+        $count = fn (callable $test) => $prospects->filter($test)->count();
+        $presented = $count(fn (ConversionProspect $p) => $p->presentationAt !== null);
+        $deduced = $count(fn (ConversionProspect $p) => $p->presentationDeduced);
 
         return [
-            Stat::make('Prospectos únicos', $s['prospectos'])
-                ->description("Nuevos {$s['prospectos_nuevos']} · contacto previo {$s['prospectos_contacto_previo']} · ambiguos {$s['entradas_ambiguas']} · sin mensaje {$s['anomalias_sin_mensaje']}"),
-            Stat::make('Eligieron plan (7 días)', $s['eligieron_plan_7d'])->description($state),
-            Stat::make('Enviaron comprobante (7 días)', $s['enviaron_comprobante_7d'])
-                ->description("En revisión {$s['principal_en_revision']} · no reflejados {$s['principal_no_reflejado']} · rechazados {$s['principal_rechazado']}"),
-            Stat::make('Pagos confirmados (7 días)', $s['pagos_confirmados_7d'])
-                ->description("Comprobante 7-9 días {$s['principal_confirmado_comprobante_7_9d']} · después del día 9 {$s['principal_confirmado_posterior_9d']}"),
-            Stat::make('Conversión a pago confirmado', $complete ? self::percent($s['conversion_general_pct']) : '—')
-                ->description($complete ? 'Pagos confirmados / prospectos únicos' : $state)
-                ->color($complete ? 'success' : 'warning'),
-            Stat::make('Conversión de prospectos nuevos', $complete ? self::percent($s['conversion_nuevos_pct']) : '—')
-                ->description($complete ? 'Contacto previo: '.self::percent($s['conversion_contacto_previo_pct']) : $state)
-                ->color($complete ? 'success' : 'warning'),
+            Stat::make('Clics en anuncios', 'No disponible')
+                ->description('Hace falta conectar la API de anuncios de Meta: hoy solo se conocen los clics que terminaron en conversación.')
+                ->color('gray'),
+            Stat::make('Conversaciones iniciadas', $report->conversationsStarted ?? 0)
+                ->description('De toda la tienda: una conversación no tiene producto cuando empieza.'),
+            Stat::make('Prospectos únicos', $prospects->count())
+                ->description("Personas que entraron al embudo del producto · nuevas {$s['prospectos_nuevos']} · con contacto previo {$s['prospectos_contacto_previo']}"),
+            Stat::make('Recibieron la presentación', $presented)
+                ->description($deduced > 0 ? "{$deduced} deducidas (entradas anteriores al registro)" : 'La presentación del producto salió a la conversación'),
+            Stat::make('Expuestos a la oferta', $c['exposed'])
+                ->description('Recibieron la presentación, vieron la lista de planes o eligieron un plan'),
+            Stat::make('Eligieron un plan', $count(fn (ConversionProspect $p) => $p->planObserved)),
+            Stat::make('Enviaron comprobante', $count(fn (ConversionProspect $p) => $p->receiptObserved)),
+            Stat::make('Pagos confirmados', $count(fn (ConversionProspect $p) => $p->paidObserved)),
+            Stat::make('Conversión comercial', self::percent($c['rate']))
+                ->description('Pagos confirmados / expuestos a la oferta · en proceso '.$c['in_process'].' · sin actividad reciente '.$c['without_activity']
+                    .($c['small_sample'] ? ' · muestra pequeña: no sacar conclusiones' : ''))
+                ->color($c['small_sample'] ? 'warning' : 'success'),
+            Stat::make('Conversión de la cohorte (método validado)', self::percent($c['validated_rate']))
+                ->description('Pagos confirmados en 7 días / prospectos · '.($c['validated_complete'] ? 'cohorte completa' : 'cohorte abierta: definitiva desde el '.$this->finalFrom($report)))
+                ->color($c['validated_complete'] ? 'success' : 'gray'),
         ];
     }
 }

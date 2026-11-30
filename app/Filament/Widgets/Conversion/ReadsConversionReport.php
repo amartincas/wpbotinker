@@ -6,10 +6,12 @@ use App\Filament\Pages\ConversionDashboard;
 use App\Platform\Commerce\ConversionMetrics;
 use App\Platform\Commerce\ConversionReport;
 use Filament\Widgets\Concerns\InteractsWithPageFilters;
+use Livewire\Attributes\On;
 
 /**
  * The page's conversion report, read once per request: the widgets only
- * present it.
+ * present it. Every widget re-reads it on the dashboard's refresh interval
+ * and when the page's "Actualizar" asks for it.
  */
 trait ReadsConversionReport
 {
@@ -30,13 +32,25 @@ trait ReadsConversionReport
         return $this->conversionReport;
     }
 
+    /** The page's "Actualizar": the next read measures again (its cache was forgotten). */
+    #[On('conversion-refresh')]
+    public function refreshConversion(): void
+    {
+        $this->conversionReportRead = false;
+    }
+
+    protected function getPollingInterval(): ?string
+    {
+        return ConversionMetrics::refreshSeconds().'s';
+    }
+
     /** Why nothing is measured: the filter still missing, or a product this user cannot measure. */
     protected function notMeasuredMessage(): string
     {
         return ConversionDashboard::missingFilter($this->pageFilters) ?? 'Elige un producto de la tienda con embudo guiado.';
     }
 
-    /** When an immature period's numbers become final. */
+    /** When the validated cohort rate becomes final. */
     protected function finalFrom(ConversionReport $report): string
     {
         return $report->filter->to->addDays(ConversionMetrics::MATURITY_DAYS)->setTimezone(ConversionDashboard::timezone())->format('d/m/Y H:i');

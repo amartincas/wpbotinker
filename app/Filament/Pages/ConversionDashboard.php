@@ -2,10 +2,13 @@
 
 namespace App\Filament\Pages;
 
-use App\Filament\Widgets\Conversion\ConversionBlocksTable;
+use App\Filament\Widgets\Conversion\ConversionAcquisition;
 use App\Filament\Widgets\Conversion\ConversionDailyChart;
 use App\Filament\Widgets\Conversion\ConversionFunnelChart;
-use App\Filament\Widgets\Conversion\ConversionLossesTable;
+use App\Filament\Widgets\Conversion\ConversionJourneyTable;
+use App\Filament\Widgets\Conversion\ConversionProspectsTable;
+use App\Filament\Widgets\Conversion\ConversionResponsesTable;
+use App\Filament\Widgets\Conversion\ConversionStates;
 use App\Filament\Widgets\Conversion\ConversionStats;
 use App\Models\Store;
 use App\Platform\Commerce\ConversionCsv;
@@ -13,13 +16,13 @@ use App\Platform\Commerce\ConversionFilter;
 use App\Platform\Commerce\ConversionMetrics;
 use App\Platform\Commerce\ConversionReport;
 use BackedEnum;
-use Carbon\CarbonImmutable;
 use Filament\Actions\Action;
 use Filament\Forms\Components\DatePicker;
 use Filament\Notifications\Notification;
 use Filament\Forms\Components\Select;
 use Filament\Pages\Dashboard as BaseDashboard;
 use Filament\Pages\Dashboard\Concerns\HasFiltersForm;
+use Filament\Schemas\Components\Section;
 use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Schema;
 use Illuminate\Support\Facades\Auth;
@@ -27,8 +30,10 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
 use Throwable;
 
 /**
- * Conversion of one guided funnel product to confirmed payments, read from
- * ConversionMetrics: every number comes from there, never from a widget.
+ * Monitoring of one guided funnel product, from the prospect's arrival to the
+ * confirmed payment, for today, yesterday or a range of days: every number
+ * comes from ConversionMetrics, never from a widget, and every widget reads
+ * the same filter. Nothing waits for a period to end or a volume to show.
  */
 class ConversionDashboard extends BaseDashboard
 {
@@ -44,11 +49,10 @@ class ConversionDashboard extends BaseDashboard
 
     protected static ?int $navigationSort = -1;
 
-    public const LOSS_LABELS = [
-        ConversionReport::LOSS_NO_REPLY => 'No respondieron',
-        ConversionReport::LOSS_NO_PLAN => 'Respondieron, sin plan',
-        ConversionReport::LOSS_NO_RECEIPT => 'Eligieron plan, sin comprobante',
-        ConversionReport::LOSS_NOT_CONFIRMED => 'Comprobante sin pago confirmado',
+    public const PERIOD_LABELS = [
+        ConversionFilter::PERIOD_TODAY => 'Hoy',
+        ConversionFilter::PERIOD_YESTERDAY => 'Ayer',
+        ConversionFilter::PERIOD_RANGE => 'Rango personalizado',
     ];
 
     public static function canAccess(): bool
@@ -61,7 +65,7 @@ class ConversionDashboard extends BaseDashboard
     public function filtersForm(Schema $schema): Schema
     {
         $metrics = app(ConversionMetrics::class);
-        $today = CarbonImmutable::now(self::timezone())->toDateString();
+        $range = fn (Get $get) => $get('period') === ConversionFilter::PERIOD_RANGE;
 
         return $schema->components([
             Select::make('store_id')
@@ -74,33 +78,50 @@ class ConversionDashboard extends BaseDashboard
                 ->placeholder('Elige un producto')
                 ->options(fn (Get $get) => ($store = self::storeId($get('store_id'))) ? $metrics->products($store) : [])
                 ->live(),
+            Select::make('period')
+                ->label('Período')
+                ->options(self::PERIOD_LABELS)
+                ->default(ConversionFilter::PERIOD_TODAY)
+                ->selectablePlaceholder(false)
+                ->live(),
             DatePicker::make('from')
-                ->label('Entradas desde')
-                ->default(CarbonImmutable::parse($today)->subDays(13)->toDateString()),
+                ->label('Desde')
+                ->visible($range),
             DatePicker::make('until')
-                ->label('Entradas hasta (incluido)')
-                ->default($today),
-            Select::make('version')
-                ->label('Versión del embudo en la entrada')
-                ->placeholder('Todas')
-                ->options(fn (Get $get) => ($store = self::storeId($get('store_id'))) && $get('product_id')
-                    ? $metrics->versions($store, (int) $get('product_id'), self::timezone())
-                    : []),
-            Select::make('entry_type')
-                ->label('Prospectos')
-                ->placeholder('Todos')
-                ->options([ConversionFilter::ENTRY_NEW => 'Nuevos', ConversionFilter::ENTRY_PREVIOUS_CONTACT => 'Con contacto previo']),
-            Select::make('loss')
-                ->label('Pérdidas a investigar')
-                ->options(self::LOSS_LABELS)
-                ->default(ConversionReport::LOSS_NO_RECEIPT)
-                ->selectablePlaceholder(false),
+                ->label('Hasta (incluido)')
+                ->visible($range),
+            Section::make('Filtros avanzados')
+                ->collapsed()
+                ->columnSpanFull()
+                ->columns(2)
+                ->schema([
+                    Select::make('version')
+                        ->label('Versión del embudo en la entrada')
+                        ->placeholder('Todas')
+                        ->options(fn (Get $get) => ($store = self::storeId($get('store_id'))) && $get('product_id')
+                            ? $metrics->versions($store, (int) $get('product_id'), self::timezone())
+                            : []),
+                    Select::make('entry_type')
+                        ->label('Prospectos')
+                        ->placeholder('Todos')
+                        ->options([ConversionFilter::ENTRY_NEW => 'Nuevos', ConversionFilter::ENTRY_PREVIOUS_CONTACT => 'Con contacto previo']),
+                ]),
         ]);
     }
 
     protected function getHeaderActions(): array
     {
         return [
+            Action::make('refresh')
+                ->label('Actualizar')
+                ->icon('heroicon-o-arrow-path')
+                ->action(function () {
+                    if (($filter = self::filter($this->filters)) !== null) {
+                        app(ConversionMetrics::class)->forget($filter);
+                    }
+
+                    $this->dispatch('conversion-refresh');
+                }),
             Action::make('exportSummary')
                 ->label('Exportar resumen (CSV)')
                 ->icon('heroicon-o-arrow-down-tray')
@@ -134,10 +155,13 @@ class ConversionDashboard extends BaseDashboard
     {
         return [
             ConversionStats::class,
+            ConversionAcquisition::class,
+            ConversionJourneyTable::class,
             ConversionFunnelChart::class,
+            ConversionResponsesTable::class,
+            ConversionStates::class,
             ConversionDailyChart::class,
-            ConversionBlocksTable::class,
-            ConversionLossesTable::class,
+            ConversionProspectsTable::class,
         ];
     }
 
@@ -161,13 +185,24 @@ class ConversionDashboard extends BaseDashboard
     /** The first filter still missing to measure, as the page shows it; null when none is. */
     public static function missingFilter(?array $state): ?string
     {
+        // Only a range needs dates: today and yesterday are read from the clock.
+        $range = self::period($state) === ConversionFilter::PERIOD_RANGE;
+
         return match (true) {
             self::storeId($state['store_id'] ?? null) === null => 'Elige una tienda.',
             blank($state['product_id'] ?? null) => 'Elige un producto.',
-            blank($state['from'] ?? null) => 'Falta la fecha «Entradas desde».',
-            blank($state['until'] ?? null) => 'Falta la fecha «Entradas hasta (incluido)».',
+            $range && blank($state['from'] ?? null) => 'Falta la fecha «Desde».',
+            $range && blank($state['until'] ?? null) => 'Falta la fecha «Hasta (incluido)».',
             default => null,
         };
+    }
+
+    /** The period chosen; a state with no period but dates is a range. */
+    public static function period(?array $state): string
+    {
+        $period = (string) ($state['period'] ?? '');
+
+        return array_key_exists($period, self::PERIOD_LABELS) ? $period : ConversionFilter::PERIOD_RANGE;
     }
 
     public static function timezone(): string
@@ -189,12 +224,18 @@ class ConversionDashboard extends BaseDashboard
             return null;
         }
 
+        $days = ConversionFilter::periodDays(self::period($state), $state['from'] ?? null, $state['until'] ?? null, self::timezone());
+
+        if ($days === null) {
+            return null;
+        }
+
         try {
             return ConversionFilter::forLocalDays(
                 storeId: $store,
                 productId: $product,
-                firstDay: (string) ($state['from'] ?? ''),
-                lastDay: (string) ($state['until'] ?? ''),
+                firstDay: $days[0],
+                lastDay: $days[1],
                 timezone: self::timezone(),
                 version: filled($state['version'] ?? null) ? (int) $state['version'] : null,
                 entryType: filled($state['entry_type'] ?? null) ? (string) $state['entry_type'] : null,

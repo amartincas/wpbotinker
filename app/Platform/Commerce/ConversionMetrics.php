@@ -14,6 +14,7 @@ use Carbon\CarbonImmutable;
 use Carbon\CarbonInterface;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 
 /**
  * Read-only conversion measurement of a guided funnel product: who entered
@@ -47,6 +48,15 @@ use Illuminate\Support\Facades\Cache;
  * version, and "nuevo" with no earlier message of the customer or
  * "contacto_previo" otherwise; never ambiguous. States from before keep the
  * deduction above, so a period without instrumentation measures as before.
+ *
+ * Besides those windowed, validated flags, each prospect carries what has
+ * been observed up to now, with no window (the monitoring view): the bot's
+ * first message after the entry and whether the customer wrote after it;
+ * the presentation (FunnelStates::markOpeningSent(); deduced only for an
+ * entry before botinker.conversion_metrics.presentation_deduction_cutoff, when
+ * recording began: an entry typed "nuevo" or "contacto_previo" got the opening
+ * as its reply) and whether the customer wrote after it; the plan list shown after
+ * the entry (conversations.offers_shown); and its payments' outcome so far.
  */
 class ConversionMetrics
 {
@@ -60,31 +70,102 @@ class ConversionMetrics
 
     public const MAX_TURN_SECONDS = 1;
 
-    private const CACHE_SECONDS = 600;
-
     public function report(ConversionFilter $filter, ?CarbonInterface $now = null): ConversionReport
     {
         $now = CarbonImmutable::instance($now ?? now())->utc();
 
-        return new ConversionReport($filter, $now, $this->prospects($filter));
+        return new ConversionReport($filter, $now, $this->prospects($filter, $now), $this->conversationsStarted($filter));
     }
 
     /**
-     * The same report, kept a few minutes: each dashboard widget asks for it.
-     * Cached as plain arrays (cache.serializable_classes allows no objects).
+     * The same report, kept for the dashboard's refresh interval
+     * (botinker.conversion_metrics.refresh_seconds): each widget asks for it.
+     * Cached as plain arrays (cache.serializable_classes allows no objects),
+     * with the time it was measured at. forget() measures it again.
      */
     public function cachedReport(ConversionFilter $filter): ConversionReport
     {
-        $rows = Cache::remember($filter->cacheKey(), self::CACHE_SECONDS, fn () => $this->prospects($filter)->map->toArray()->all());
+        $cached = Cache::remember($filter->cacheKey(), self::refreshSeconds(), function () use ($filter) {
+            $now = CarbonImmutable::now()->utc();
 
-        return new ConversionReport($filter, CarbonImmutable::now()->utc(), collect($rows)->map(ConversionProspect::fromArray(...)));
+            return ['at' => $now->getTimestamp(), 'conversations' => $this->conversationsStarted($filter), 'rows' => $this->prospects($filter, $now)->map->toArray()->all()];
+        });
+
+        return new ConversionReport(
+            $filter,
+            CarbonImmutable::createFromTimestampUTC($cached['at']),
+            collect($cached['rows'])->map(ConversionProspect::fromArray(...)),
+            $cached['conversations'],
+        );
+    }
+
+    /** The next cachedReport() of this filter measures again. */
+    public function forget(ConversionFilter $filter): void
+    {
+        Cache::forget($filter->cacheKey());
+    }
+
+    /**
+     * The instant presentations began to be recorded (opening_sent_at), in UTC
+     * (botinker.conversion_metrics.presentation_deduction_cutoff): only an
+     * entry before it may have its presentation deduced. Not set, or not a
+     * date: nothing is deduced.
+     */
+    public static function presentationDeductionCutoff(): ?CarbonImmutable
+    {
+        $value = config('botinker.conversion_metrics.presentation_deduction_cutoff');
+
+        if (! is_string($value) || trim($value) === '') {
+            return null;
+        }
+
+        try {
+            return CarbonImmutable::parse(trim($value), 'UTC')->utc();
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    public static function refreshSeconds(): int
+    {
+        return max(10, (int) config('botinker.conversion_metrics.refresh_seconds', 60));
+    }
+
+    /**
+     * Conversations of the store started in the period, one per phone, the
+     * alert phone and internal numbers left out. A conversation has no
+     * product when it starts: this is the store's, never one product's.
+     */
+    public function conversationsStarted(ConversionFilter $filter): int
+    {
+        $store = Store::find($filter->storeId);
+
+        if ($store === null) {
+            return 0;
+        }
+
+        $excluded = $this->excluded($store, $filter);
+
+        return DB::table('conversations')->where('store_id', $store->id)
+            ->where('created_at', '>=', $filter->from)->where('created_at', '<', $filter->to)
+            ->pluck('customer_phone')
+            ->map(fn ($phone) => self::digits($phone))
+            ->reject(fn (string $phone) => $phone === '' || in_array($phone, $excluded, true))
+            ->unique()->count();
+    }
+
+    /** @return list<string> the store's alert phone and the filter's internal numbers, digits only */
+    private function excluded(Store $store, ConversionFilter $filter): array
+    {
+        return array_values(array_filter([self::digits($store->alert_phone), ...array_map(self::digits(...), $filter->internalPhones)]));
     }
 
     /**
      * @return Collection<int, ConversionProspect>
      */
-    public function prospects(ConversionFilter $filter): Collection
+    public function prospects(ConversionFilter $filter, ?CarbonInterface $now = null): Collection
     {
+        $now = CarbonImmutable::instance($now ?? now())->utc();
         $store = Store::find($filter->storeId);
         $product = Product::where('store_id', $filter->storeId)->whereKey($filter->productId)
             ->where('access_mode', Product::ACCESS_SUBSCRIPTION)->first();
@@ -99,25 +180,30 @@ class ConversionMetrics
             return collect();
         }
 
-        $messages = $this->messages($store, $people->keys(), $filter->to->addDays(self::RECEIPT_DAYS));
+        // Up to now as well: the windowed flags check their own limits, the observed ones need all that happened.
+        $after = $now->addSecond();
+        $messages = $this->messages($store, $people->keys(), self::later($filter->to->addDays(self::RECEIPT_DAYS), $after));
         $versions = SalesFunnel::where('product_id', $product->id)->where('store_id', $store->id)
             ->get(['id', 'version', 'product_snapshot', 'published_at']);
-        $payments = $this->payments($store, $product, $filter->from, $filter->to->addDays(self::HORIZON_DAYS));
+        $payments = $this->payments($store, $product, $filter->from, self::later($filter->to->addDays(self::HORIZON_DAYS), $after));
 
         $prospects = $people->map(function (array $person, string $phone) use ($messages, $versions, $payments) {
             $entry = $person['entrada'];
             $own = $messages->get($phone, collect());
             $stamp = $person['stamp'];
+            $deduced = $this->entryType($own, $entry, $this->versionAt($versions, $entry), $versions);
 
             if ($stamp !== null) {
                 $version = $versions->firstWhere('id', $stamp['sales_funnel_id']);
                 $type = $stamp['prior_user_messages'] === 0 ? ConversionFilter::ENTRY_NEW : ConversionFilter::ENTRY_PREVIOUS_CONTACT;
             } else {
                 $version = $this->versionAt($versions, $entry);
-                $type = $this->entryType($own, $entry, $version, $versions);
+                $type = $deduced;
             }
 
-            return $this->prospect($phone, $person, $type, $own, $version, $payments->get($phone, collect()));
+            $paymentsOf = $payments->get($phone, collect());
+
+            return $this->prospect($phone, $person, $type, $own, $version, $paymentsOf, $this->observed($person, $own, $deduced, $paymentsOf));
         })->values();
 
         return $prospects
@@ -133,7 +219,7 @@ class ConversionMetrics
      */
     private function people(Store $store, Product $product, ConversionFilter $filter): Collection
     {
-        $excluded = array_filter([self::digits($store->alert_phone), ...array_map(self::digits(...), $filter->internalPhones)]);
+        $excluded = $this->excluded($store, $filter);
 
         return ConversationFunnelState::query()
             ->join('conversations', 'conversations.id', '=', 'conversation_funnel_states.conversation_id')
@@ -145,6 +231,7 @@ class ConversionMetrics
                 'conversation_funnel_states.id', 'conversation_funnel_states.created_at', 'conversations.customer_phone',
                 'conversation_funnel_states.entry_stamped_at', 'conversation_funnel_states.entry_sales_funnel_id', 'conversation_funnel_states.entry_prior_user_messages',
                 'conversation_funnel_states.entry_referral_source_id', 'conversation_funnel_states.entry_referral_source_type',
+                'conversation_funnel_states.entry_message_id', 'conversation_funnel_states.opening_sent_at', 'conversations.offers_shown',
             ])
             ->map(fn ($state) => [
                 'id' => $state->id,
@@ -157,13 +244,16 @@ class ConversionMetrics
                     'referral_source_id' => $state->entry_referral_source_id,
                     'referral_source_type' => $state->entry_referral_source_type,
                 ] : null,
+                'entry_message_id' => $state->entry_message_id !== null ? (int) $state->entry_message_id : null,
+                'opening_sent_at' => $state->opening_sent_at !== null ? CarbonImmutable::parse($state->opening_sent_at, 'UTC') : null,
+                'offer_shown_at' => self::offerShownAt($state->offers_shown, $product->id),
             ])
             ->reject(fn (array $state) => $state['phone'] === '' || in_array($state['phone'], $excluded, true))
             ->groupBy('phone')
             ->map(function (Collection $states) {
                 $first = $states->sort(fn (array $a, array $b) => [$a['entrada']->getTimestamp(), $a['id']] <=> [$b['entrada']->getTimestamp(), $b['id']])->first();
 
-                return ['entrada' => $first['entrada'], 'entries' => $states->count(), 'stamp' => $first['stamp']];
+                return ['entries' => $states->count()] + $first;
             });
     }
 
@@ -277,7 +367,7 @@ class ConversionMetrics
      * @param  Collection<int, array{id: int, role: string, at: CarbonImmutable}>  $messages
      * @param  Collection<int, array<string, mixed>>  $payments
      */
-    private function prospect(string $phone, array $person, string $entryType, Collection $messages, ?SalesFunnel $version, Collection $payments): ConversionProspect
+    private function prospect(string $phone, array $person, string $entryType, Collection $messages, ?SalesFunnel $version, Collection $payments, array $observed): ConversionProspect
     {
         $entry = $person['entrada'];
         $day7 = $entry->addDays(self::RECEIPT_DAYS);
@@ -309,7 +399,95 @@ class ConversionMetrics
             inReview: $any(fn (array $p) => $p['status'] === Payment::STATUS_UNDER_REVIEW && $receiptIn($p, $entry, $day7)),
             notReflected: $any(fn (array $p) => $p['status'] === Payment::STATUS_NOT_REFLECTED && $receiptIn($p, $entry, $day7)),
             rejected: $any(fn (array $p) => $p['status'] === Payment::STATUS_REJECTED && $receiptIn($p, $entry, $day7)),
+            initialAt: $observed['initialAt'],
+            repliedInitial: $observed['repliedInitial'],
+            presentationAt: $observed['presentationAt'],
+            presentationDeduced: $observed['presentationDeduced'],
+            repliedPresentation: $observed['repliedPresentation'],
+            offerShown: $observed['offerShown'],
+            planObserved: $observed['planObserved'],
+            receiptObserved: $observed['receiptObserved'],
+            paidObserved: $observed['paidObserved'],
+            paymentState: $observed['paymentState'],
+            lastActivityAt: $observed['lastActivityAt'],
         );
+    }
+
+    /**
+     * What happened after the entry up to now, with no window (see the class).
+     *
+     * @param  array<string, mixed>  $person
+     * @param  Collection<int, array{id: int, role: string, at: CarbonImmutable}>  $messages
+     * @param  Collection<int, array<string, mixed>>  $payments
+     * @return array<string, mixed> ConversionProspect's observed arguments
+     */
+    private function observed(array $person, Collection $messages, string $deducedType, Collection $payments): array
+    {
+        $entry = $person['entrada'];
+        // The message that made the entry: recorded, else the customer's last one up to the entry, as the entry type reads it.
+        $recorded = $person['entry_message_id'] !== null;
+        $trigger = $recorded
+            ? $messages->firstWhere('id', $person['entry_message_id'])
+            : $messages->filter(fn (array $m) => $m['role'] === 'user' && $m['at']->getTimestamp() <= $entry->getTimestamp())->sortByDesc('id')->first();
+        // A deduced trigger may be a message of an earlier conversation: its reply is only this entry's
+        // if it came at most MAX_ENTRY_SECONDS before the entry, as the entry type reads the turn.
+        $earliest = $entry->subSeconds(self::MAX_ENTRY_SECONDS);
+        $initial = $messages
+            ->filter(fn (array $m) => $m['role'] === 'assistant' && ($trigger !== null ? $m['id'] > $trigger['id'] : $m['at']->gte($entry))
+                && ($recorded || $m['at']->gte($earliest)))
+            ->sortBy('id')->first();
+        $userAfter = fn (callable $test) => $messages->contains(fn (array $m) => $m['role'] === 'user' && $test($m));
+
+        // Recorded when it went out, whenever the entry was. Deduced only for an entry from before
+        // recording began (the cutoff): one since then without the mark got no presentation.
+        $presentation = $person['opening_sent_at'];
+        $cutoff = self::presentationDeductionCutoff();
+        $deduced = $presentation === null && $initial !== null && $cutoff !== null && $entry->lt($cutoff)
+            && in_array($deducedType, [ConversionFilter::ENTRY_NEW, ConversionFilter::ENTRY_PREVIOUS_CONTACT], true);
+
+        $own = $payments->filter(fn (array $p) => $p['created_at']->gte($entry));
+        $lastUser = $messages->filter(fn (array $m) => $m['role'] === 'user' && $m['at']->gt($entry))->max(fn (array $m) => $m['at']->getTimestamp());
+
+        return [
+            'initialAt' => $initial !== null ? $initial['at']->getTimestamp() : null,
+            'repliedInitial' => $initial !== null && $userAfter(fn (array $m) => $m['id'] > $initial['id']),
+            'presentationAt' => $presentation?->getTimestamp() ?? ($deduced ? $initial['at']->getTimestamp() : null),
+            'presentationDeduced' => $deduced,
+            'repliedPresentation' => match (true) {
+                $presentation !== null => $userAfter(fn (array $m) => $m['at']->gt($presentation)),
+                $deduced => $userAfter(fn (array $m) => $m['id'] > $initial['id']),
+                default => false,
+            },
+            'offerShown' => $person['offer_shown_at'] !== null && $person['offer_shown_at']->gte($entry),
+            'planObserved' => $own->isNotEmpty(),
+            'receiptObserved' => $own->contains(fn (array $p) => $p['first_receipt'] !== null),
+            'paidObserved' => $own->contains(fn (array $p) => $p['status'] === Payment::STATUS_CONFIRMED),
+            'paymentState' => match (true) {
+                $own->contains(fn (array $p) => $p['status'] === Payment::STATUS_CONFIRMED) => ConversionProspect::PAYMENT_CONFIRMED,
+                $own->contains(fn (array $p) => $p['status'] === Payment::STATUS_UNDER_REVIEW) => ConversionProspect::PAYMENT_IN_REVIEW,
+                $own->contains(fn (array $p) => in_array($p['status'], [Payment::STATUS_PENDING, Payment::STATUS_NOT_REFLECTED], true)) => ConversionProspect::PAYMENT_OPEN,
+                default => null,
+            },
+            'lastActivityAt' => max($entry->getTimestamp(), (int) $lastUser),
+        ];
+    }
+
+    /** When the product's plan list was last shown in the conversation (conversations.offers_shown), if ever. */
+    private static function offerShownAt(mixed $offersShown, int $productId): ?CarbonImmutable
+    {
+        $shown = is_string($offersShown) ? json_decode($offersShown, true) : $offersShown;
+        $at = is_array($shown) ? ($shown[(string) $productId] ?? null) : null;
+
+        try {
+            return is_string($at) ? CarbonImmutable::parse($at)->utc() : null;
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    private static function later(CarbonImmutable $a, CarbonImmutable $b): CarbonImmutable
+    {
+        return $a->gt($b) ? $a : $b;
     }
 
     /**

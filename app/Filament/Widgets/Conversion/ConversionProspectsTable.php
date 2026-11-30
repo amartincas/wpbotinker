@@ -3,18 +3,22 @@
 namespace App\Filament\Widgets\Conversion;
 
 use App\Filament\Pages\ConversionDashboard;
-use App\Platform\Commerce\ConversionFilter;
 use App\Platform\Commerce\ConversionMetrics;
 use App\Platform\Commerce\ConversionProspect;
 use App\Platform\Commerce\ConversionReport;
 use Filament\Actions\Action;
-use Filament\Tables\Columns\IconColumn;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Filament\Widgets\TableWidget;
 use Illuminate\Pagination\LengthAwarePaginator;
+use Livewire\Attributes\On;
 
-class ConversionLossesTable extends TableWidget
+/**
+ * The prospects behind a number of the dashboard (a stage, a loss, a
+ * reply, a state): chosen from those widgets' "Ver", all of them by default,
+ * each with its conversation.
+ */
+class ConversionProspectsTable extends TableWidget
 {
     use ReadsConversionReport;
 
@@ -22,28 +26,27 @@ class ConversionLossesTable extends TableWidget
 
     protected int|string|array $columnSpan = 'full';
 
-    private const ENTRY_LABELS = [
-        ConversionFilter::ENTRY_NEW => 'Nuevo',
-        ConversionFilter::ENTRY_PREVIOUS_CONTACT => 'Contacto previo',
-        ConversionFilter::ENTRY_AMBIGUOUS => 'Ambiguo',
-        ConversionFilter::ENTRY_NO_MESSAGE => 'Sin mensaje',
+    /** A ConversionReport::group(). */
+    public string $group = 'stage:prospectos';
+
+    private const PAYMENT_LABELS = [
+        ConversionProspect::PAYMENT_CONFIRMED => 'Confirmado',
+        ConversionProspect::PAYMENT_IN_REVIEW => 'Comprobante en revisión',
+        ConversionProspect::PAYMENT_OPEN => 'Pendiente',
     ];
 
-    private const STATUS_LABELS = [
-        ConversionProspect::PAID_7D => 'Pago confirmado',
-        ConversionProspect::PAID_RECEIPT_7_9D => 'Confirmado, comprobante días 7-9',
-        ConversionProspect::PAID_AFTER_9D => 'Confirmado después del día 9',
-        ConversionProspect::IN_REVIEW => 'En revisión',
-        ConversionProspect::NOT_REFLECTED => 'No reflejado',
-        ConversionProspect::REJECTED => 'Rechazado',
-        ConversionProspect::NOT_PAID => 'Sin pago confirmado',
-    ];
+    #[On('conversion-group')]
+    public function showGroup(string $group): void
+    {
+        $this->group = $group;
+        $this->resetPage();
+    }
 
     public function table(Table $table): Table
     {
         return $table
-            ->heading(fn () => 'Pérdidas: '.ConversionDashboard::LOSS_LABELS[$this->loss()])
-            ->description('Personas detenidas en esa etapa. Una que aún madura puede seguir avanzando.')
+            ->heading(fn () => 'Prospectos: '.ConversionReport::groupLabel($this->group))
+            ->description('Elige qué ver con «Ver» en el embudo, las respuestas o el estado actual.')
             ->records(function (int $page, int $recordsPerPage): LengthAwarePaginator {
                 $rows = $this->rows();
 
@@ -51,11 +54,19 @@ class ConversionLossesTable extends TableWidget
             })
             ->columns([
                 TextColumn::make('phone')->label('Teléfono'),
-                TextColumn::make('entered')->label('Entrada'),
-                TextColumn::make('version')->label('Versión'),
-                TextColumn::make('entry')->label('Tipo de prospecto'),
-                TextColumn::make('status')->label('Estado del pago'),
-                IconColumn::make('mature')->label('Madura')->boolean(),
+                TextColumn::make('entered')->label('Llegada'),
+                TextColumn::make('source')->label('Origen'),
+                TextColumn::make('stage')->label('Etapa alcanzada'),
+                TextColumn::make('state')->label('Estado actual'),
+                TextColumn::make('payment')->label('Pago'),
+                TextColumn::make('version')->label('Versión del embudo'),
+            ])
+            ->headerActions([
+                Action::make('all')
+                    ->label('Ver todos')
+                    ->link()
+                    ->visible(fn () => $this->group !== 'stage:prospectos')
+                    ->action(fn () => $this->showGroup('stage:prospectos')),
             ])
             ->recordActions([
                 Action::make('conversation')
@@ -73,14 +84,8 @@ class ConversionLossesTable extends TableWidget
             ])
             // Not measured: what is missing, as the KPIs and charts say it; measured and empty: the default text.
             ->emptyStateHeading(fn () => $this->conversionReport() === null ? $this->notMeasuredMessage() : null)
+            ->poll($this->getPollingInterval())
             ->paginated([10, 25, 50]);
-    }
-
-    private function loss(): string
-    {
-        $loss = $this->pageFilters['loss'] ?? null;
-
-        return array_key_exists((string) $loss, ConversionDashboard::LOSS_LABELS) ? $loss : ConversionReport::LOSS_NO_RECEIPT;
     }
 
     /**
@@ -94,15 +99,20 @@ class ConversionLossesTable extends TableWidget
             return [];
         }
 
-        return $report->lostAt($this->loss())
+        return $report->group($this->group)
             ->sortByDesc(fn (ConversionProspect $p) => $p->enteredAt->getTimestamp())
             ->mapWithKeys(fn (ConversionProspect $p) => [$p->phone => [
                 'phone' => $p->phone,
                 'entered' => $p->enteredAt->setTimezone(ConversionDashboard::timezone())->format('d/m/Y H:i'),
+                'source' => match ($p->referralSourceType) {
+                    'ad' => 'Anuncio '.$p->referralSourceId,
+                    'post' => 'Publicación '.$p->referralSourceId,
+                    default => $p->instrumented ? 'Sin dato de Meta' : 'Sin registro',
+                },
+                'stage' => ConversionReport::STAGES[ConversionReport::furthestStage($p)][0],
+                'state' => ConversionReport::STATE_LABELS[$p->currentState($report->now, ConversionReport::inactiveHours())],
+                'payment' => self::PAYMENT_LABELS[$p->paymentState] ?? ($p->planObserved ? 'Sin pago en curso' : '—'),
                 'version' => $p->version !== null ? "v{$p->version}" : '—',
-                'entry' => self::ENTRY_LABELS[$p->entryType] ?? $p->entryType,
-                'status' => self::STATUS_LABELS[$p->status()] ?? $p->status(),
-                'mature' => $p->isMature($report->now),
             ]])
             ->all();
     }
