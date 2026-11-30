@@ -3,11 +3,13 @@
 namespace App\Filament\Resources\Leads\Schemas;
 
 use App\Models\Lead;
+use App\Models\Store;
 use Filament\Forms\Components\Placeholder;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
 use Filament\Forms\Components\Toggle;
+use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Schema;
 use Illuminate\Support\Facades\Auth;
 
@@ -25,6 +27,8 @@ class LeadForm
                     ->relationship('store', 'name')
                     ->required()
                     ->visible(Auth::user()?->is_super_admin)
+                    // The help of "Valor de la venta" follows the store chosen.
+                    ->live()
                     ->columnSpanFull(),
                 TextInput::make('customer_name')
                     ->label('Nombre completo')
@@ -45,7 +49,11 @@ class LeadForm
                 TextInput::make('sale_value')
                     ->label('Valor de la venta')
                     ->numeric()
-                    ->helperText('Se resuelve solo del catálogo si coincide con "Product / Service Name" — ajústalo aquí si es distinto (precio negociado, varios productos, etc.).')
+                    // A knowledge store's products carry a technical price of 0:
+                    // CreateLead never takes the value from its catalog.
+                    ->helperText(fn (Get $get) => self::isKnowledgeStore($get)
+                        ? 'En esta tienda no se toma del catálogo: escríbelo solo si corresponde a una venta real. Vacío o 0 no cuenta como venta. Los pagos confirmados por el bot se registran solos, con su importe.'
+                        : 'Se resuelve solo del catálogo si coincide con "Product / Service Name" — ajústalo aquí si es distinto (precio negociado, varios productos, etc.).')
                     ->columnSpan(2),
                 TextInput::make('preferred_date_time')
                     ->label('Fecha y hora preferidas')
@@ -104,5 +112,17 @@ class LeadForm
                     })
                     ->columnSpanFull(),
             ]);
+    }
+
+    /**
+     * The lead's store answers in knowledge mode: an operator's own store,
+     * or the one a super admin chose.
+     */
+    private static function isKnowledgeStore(Get $get): bool
+    {
+        $storeId = Auth::user()?->is_super_admin ? (int) $get('store_id') : (int) Auth::user()?->store_id;
+
+        return $storeId > 0
+            && Store::whereKey($storeId)->value('conversation_mode') === Store::MODE_KNOWLEDGE;
     }
 }

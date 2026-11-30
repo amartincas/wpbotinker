@@ -4,6 +4,7 @@ namespace App\Filament\Resources\Leads\Pages;
 
 use App\Filament\Resources\Leads\LeadResource;
 use App\Models\Conversation;
+use App\Models\Store;
 use App\Services\Inventory\ProductFinderService;
 use Filament\Actions\Action;
 use Filament\Resources\Pages\CreateRecord;
@@ -51,6 +52,20 @@ class CreateLead extends CreateRecord
         // catalog sale. The "Sale Value" field on the form still lets them
         // override or fill it in for cases this can't resolve (negotiated
         // price, multi-item order, service with no fixed price).
+        //
+        // A knowledge store has no catalog prices: its products carry a
+        // technical price of 0 and its sales are confirmed payments
+        // (RecordPaymentLead). Its manual leads never take a value or a
+        // product from the catalog; only an amount the operator typed, and
+        // only above 0, is a sale (LeadObserver reports any non-null value
+        // as a Purchase).
+        if ($storeId && Store::whereKey($storeId)->value('conversation_mode') === Store::MODE_KNOWLEDGE) {
+            $amount = $data['sale_value'] ?? null;
+            $data['sale_value'] = is_numeric($amount) && (float) $amount > 0 ? $amount : null;
+
+            return $data;
+        }
+
         if (empty($data['sale_value']) && $storeId && !empty($data['product_service_name'])) {
             $product = (new ProductFinderService())
                 ->findProductMentionedInMessage($data['product_service_name'], $storeId);
