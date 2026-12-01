@@ -26,6 +26,16 @@ final class ConversionReport
         'pago' => ['Pago confirmado', 'comercial'],
     ];
 
+    /**
+     * The stage a stage is measured against when it is not the one listed
+     * before it. The presentation follows the bot's first message, not a
+     * reply to it (most got it as the answer to their first message): the
+     * stage before it is a milestone, not its base.
+     */
+    private const BASE_STAGES = [
+        'presentacion' => 'mensaje_inicial',
+    ];
+
     public const STATE_LABELS = [
         ConversionProspect::STATE_ACTIVE => 'Avanzando',
         ConversionProspect::STATE_PAYMENT_PENDING => 'Plan elegido, pago pendiente',
@@ -105,21 +115,25 @@ final class ConversionReport
      * now (no window): each stage with how many reached it, their share of
      * the prospects and of the stage before, and how many did not go on from
      * that stage. The replies are milestones, not purchase steps: a stage may
-     * hold someone the stage before does not (then nobody is lost there).
+     * hold someone the stage before does not (then nobody is lost there). The
+     * presentation is measured against the first message (BASE_STAGES), whose
+     * label "base" names; null when the base is the stage listed before.
      *
      * The presentation's stage also says how many were recorded and how many
      * deduced (an entry from before recording began): they add up to its count.
      *
-     * @return list<array{stage: string, label: string, area: string, count: int, of_total: float|null, of_previous: float|null, lost: int|null, lost_pct: float|null, recorded: int|null, deduced: int|null}>
+     * @return list<array{stage: string, label: string, area: string, count: int, of_total: float|null, of_previous: float|null, lost: int|null, lost_pct: float|null, base: string|null, recorded: int|null, deduced: int|null}>
      */
     public function journey(): array
     {
         $total = $this->prospects->count();
-        $previous = null;
+        $counts = [];
         $rows = [];
 
         foreach (self::STAGES as $key => [$label, $area]) {
-            $count = $this->group('stage:'.$key)->count();
+            $count = $counts[$key] = $this->group('stage:'.$key)->count();
+            $base = self::baseStage($key);
+            $previous = $base === null ? null : $counts[$base];
             $lost = $previous === null ? null : $this->group('lost:'.$key)->count();
             $rows[] = [
                 'stage' => $key,
@@ -130,8 +144,8 @@ final class ConversionReport
                 'of_previous' => $previous === null ? null : self::rate($count, $previous),
                 'lost' => $lost,
                 'lost_pct' => $previous === null ? null : self::rate((int) $lost, $previous),
+                'base' => isset(self::BASE_STAGES[$key]) ? self::STAGES[$base][0] : null,
             ] + $this->presentationSplit($key === 'presentacion' ? 'stage:presentacion' : null);
-            $previous = $count;
         }
 
         return $rows;
@@ -275,12 +289,12 @@ final class ConversionReport
     public function group(string $group): Collection
     {
         [$kind, $key] = array_pad(explode(':', $group, 2), 2, '');
-        $stages = array_keys(self::STAGES);
-        $position = array_search($key, $stages, true);
+        $known = isset(self::STAGES[$key]);
+        $base = $known ? self::baseStage($key) : null;
 
         return $this->prospects->filter(fn (ConversionProspect $p) => match ($kind) {
-            'stage' => $position !== false && self::reached($p, $key),
-            'lost' => $position !== false && $position > 0 && self::reached($p, $stages[$position - 1]) && ! self::reached($p, $key),
+            'stage' => $known && self::reached($p, $key),
+            'lost' => $base !== null && self::reached($p, $base) && ! self::reached($p, $key),
             'state' => $p->currentState($this->now, self::inactiveHours()) === $key,
             'exposed' => $p->exposed(),
             default => false,
@@ -332,6 +346,19 @@ final class ConversionReport
     public static function furthestStage(ConversionProspect $p): string
     {
         return collect(array_reverse(array_keys(self::STAGES)))->first(fn (string $stage) => self::reached($p, $stage));
+    }
+
+    /** The stage a stage's share and losses are measured against: null for the first. */
+    private static function baseStage(string $stage): ?string
+    {
+        if (isset(self::BASE_STAGES[$stage])) {
+            return self::BASE_STAGES[$stage];
+        }
+
+        $stages = array_keys(self::STAGES);
+        $position = array_search($stage, $stages, true);
+
+        return $position === false || $position === 0 ? null : $stages[$position - 1];
     }
 
     private static function reached(ConversionProspect $p, string $stage): bool

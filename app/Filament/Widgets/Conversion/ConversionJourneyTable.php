@@ -34,7 +34,7 @@ class ConversionJourneyTable extends TableWidget
                 TextColumn::make('label')->label('Etapa')->weight('bold'),
                 TextColumn::make('count')->label('Personas')->description(fn (array $record) => $record['detail'] ?: null),
                 TextColumn::make('of_total')->label('% del total'),
-                TextColumn::make('of_previous')->label('% de la etapa anterior'),
+                TextColumn::make('of_previous')->label('% de la etapa anterior')->description(fn (array $record) => $record['base'] ?: null),
                 TextColumn::make('lost')->label('No avanzaron')
                     ->color(fn (array $record) => $record['worst'] ? 'danger' : null)
                     ->weight(fn (array $record) => $record['worst'] ? 'bold' : null),
@@ -68,6 +68,8 @@ class ConversionJourneyTable extends TableWidget
             'detail' => $row['recorded'] === null ? '' : "Registradas {$row['recorded']} · deducidas {$row['deduced']}",
             'of_total' => self::percent($row['of_total']),
             'of_previous' => self::percent($row['of_previous']),
+            // Measured against another stage than the row above: which one.
+            'base' => $row['base'] === null ? '' : 'De «'.$row['base'].'»',
             'lost' => $row['lost'] === null ? '—' : $row['lost'].' ('.self::percent($row['lost_pct']).')',
             'lost_count' => $row['lost'] ?? 0,
             'worst' => $row['stage'] === $worst,

@@ -428,3 +428,38 @@ describe('the prospect list and the «Ver» of the other widgets', function () {
         expect($list->group)->toBe('lost:respondieron_inicial');
     });
 });
+
+describe('the presentation stage', function () {
+    it('is measured against the first message, never against the replies to it', function () {
+        moJourney();
+        // Got the first message, never wrote back and got no presentation (its reply was not the opening).
+        moEnter('573001000007', '2026-11-25 10:00:00', ['trigger' => '2026-11-25 09:59:57', 'reply' => '2026-11-25 09:59:59']);
+
+        $report = moReport();
+        $presentation = collect($report->journey())->firstWhere('stage', 'presentacion');
+
+        // 4 of the 6 who got the first message; 3 replied to it, so against them it read 133,33 %.
+        expect($presentation)->toMatchArray(['count' => 4, 'of_previous' => 66.67, 'lost' => 2, 'lost_pct' => 33.33, 'base' => 'Recibieron el mensaje inicial'])
+            // Whoever got the first message and no presentation, whether or not they replied to it.
+            ->and($report->group('lost:presentacion')->pluck('phone')->sort()->values()->all())->toBe(['573001000003', '573001000007']);
+    });
+
+    it('keeps every other stage measured against the one listed before it', function () {
+        moJourney();
+
+        $journey = collect(moReport()->journey())->keyBy('stage');
+
+        expect($journey->map(fn (array $row) => $row['base'])->filter()->all())->toBe(['presentacion' => 'Recibieron el mensaje inicial'])
+            ->and($journey['respondieron_presentacion']['of_previous'])->toBe(50.0)
+            ->and($journey['respondieron_inicial']['of_previous'])->toBe(60.0);
+    });
+
+    it('says in the table which stage the presentation is measured against', function () {
+        moJourney();
+        $this->actingAs($this->operator);
+
+        Livewire::test(ConversionJourneyTable::class, ['pageFilters' => moFilters()])
+            ->assertSee('De «Recibieron el mensaje inicial»')
+            ->assertSee('80,00 %');
+    });
+});
