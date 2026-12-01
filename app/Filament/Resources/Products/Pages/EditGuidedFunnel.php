@@ -8,6 +8,8 @@ use App\Platform\Funnel\GuidedFunnel;
 use App\Platform\Funnel\SalesFunnelVersions;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
+use Filament\Forms\Components\Toggle;
+use Filament\Schemas\Components\Utilities\Get;
 use Filament\Infolists\Components\TextEntry;
 use Filament\Schemas\Schema;
 
@@ -28,6 +30,7 @@ class EditGuidedFunnel extends EditProductFunnel
         $this->activeIdOnOpening = app(SalesFunnelVersions::class)->active($this->product())?->id;
 
         $reactivation = GuidedFunnel::reactivation($base->definition ?? []);
+        $reminder = GuidedFunnel::paymentReminder($base->definition ?? []);
 
         $this->form->fill([
             'instructions' => GuidedFunnel::instructions($base->definition ?? []),
@@ -37,6 +40,9 @@ class EditGuidedFunnel extends EditProductFunnel
             'reactivation_message' => $reactivation['message'] ?? null,
             'reactivation_hours' => $reactivation['after_hours'] ?? GuidedFunnel::DEFAULT_REACTIVATION_HOURS,
             'unclassified_reply' => GuidedFunnel::unclassifiedReply($base->definition ?? []),
+            'payment_reminder_enabled' => $reminder !== null,
+            'payment_reminder_hours' => $reminder['after_hours'] ?? GuidedFunnel::DEFAULT_PAYMENT_REMINDER_HOURS,
+            'payment_reminder_message' => $reminder['message'] ?? null,
         ]);
     }
 
@@ -96,6 +102,31 @@ class EditGuidedFunnel extends EditProductFunnel
                     ->rows(2)
                     ->maxLength(GuidedFunnel::MAX_UNCLASSIFIED_REPLY_LENGTH)
                     ->validationMessages(['max' => 'El texto no puede superar '.GuidedFunnel::MAX_UNCLASSIFIED_REPLY_LENGTH.' caracteres.']),
+                Toggle::make('payment_reminder_enabled')
+                    ->label('Recordar el pago pendiente')
+                    ->helperText('Un solo recordatorio a quien eligió un plan y no envió el comprobante, tras las horas indicadas sin escribir. No se envía si el pago ya avanzó o venció, si un asesor tomó la conversación, si el cliente rechazó o pidió no recibir más mensajes, ni fuera de la ventana de 24 horas de WhatsApp.')
+                    ->live(),
+                TextInput::make('payment_reminder_hours')
+                    ->label('Horas antes de recordar el pago')
+                    ->helperText('Desde que el cliente eligió el plan, o desde su último mensaje si escribió después. Entre 1 y '.GuidedFunnel::MAX_REACTIVATION_HOURS.' horas.')
+                    ->required(fn (Get $get) => (bool) $get('payment_reminder_enabled'))
+                    ->integer()
+                    ->minValue(1)
+                    ->maxValue(GuidedFunnel::MAX_REACTIVATION_HOURS)
+                    ->visible(fn (Get $get) => (bool) $get('payment_reminder_enabled'))
+                    ->validationMessages([
+                        'required' => 'Indica las horas antes de recordar el pago.',
+                        'integer' => 'Escribe un número entero.',
+                        'min' => 'Debe ser al menos 1 hora.',
+                        'max' => 'No puede superar '.GuidedFunnel::MAX_REACTIVATION_HOURS.' horas: después se cierra la ventana de WhatsApp.',
+                    ]),
+                Textarea::make('payment_reminder_message')
+                    ->label('Mensaje del recordatorio de pago (opcional)')
+                    ->helperText('Se envía tal cual. No escribas precios ni datos de pago: si el cliente los necesita, puede escribir «pagar». Vacío: el texto del sistema, que nombra el producto y el plan, y pide el comprobante.')
+                    ->rows(3)
+                    ->maxLength(GuidedFunnel::MAX_PAYMENT_REMINDER_LENGTH)
+                    ->visible(fn (Get $get) => (bool) $get('payment_reminder_enabled'))
+                    ->validationMessages(['max' => 'El mensaje no puede superar '.GuidedFunnel::MAX_PAYMENT_REMINDER_LENGTH.' caracteres.']),
             ])
             ->statePath('data');
     }
@@ -107,7 +138,11 @@ class EditGuidedFunnel extends EditProductFunnel
     {
         $state = $this->form->getState();
 
-        return GuidedFunnel::definition($state['instructions'], (int) $state['free_replies'], $state['reactivation_message'] ?? null, (int) $state['reactivation_hours'], $state['unclassified_reply'] ?? null);
+        $reminder = ($state['payment_reminder_enabled'] ?? false)
+            ? ['after_hours' => (int) $state['payment_reminder_hours'], 'message' => $state['payment_reminder_message'] ?? null]
+            : null;
+
+        return GuidedFunnel::definition($state['instructions'], (int) $state['free_replies'], $state['reactivation_message'] ?? null, (int) $state['reactivation_hours'], $state['unclassified_reply'] ?? null, $reminder);
     }
 
     /**

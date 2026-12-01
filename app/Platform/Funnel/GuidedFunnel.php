@@ -35,14 +35,24 @@ final class GuidedFunnel
     /** Under WhatsApp's 24-hour window, with StoreMessenger's margin. */
     public const MAX_REACTIVATION_HOURS = 23;
 
+    /** The pending payment reminder's own text, when the strategy writes one (the Core's otherwise). */
+    public const MAX_PAYMENT_REMINDER_LENGTH = 1000;
+
+    /** What the editor proposes when the reminder is turned on; inside WhatsApp's window, like any reactivation. */
+    public const DEFAULT_PAYMENT_REMINDER_HOURS = 6;
+
     /**
      * Every context a stage can read: KnowledgeAccess keeps the subscribers'
      * knowledge out of reach whatever this lists.
      *
+     * @param  array{after_hours: int, message?: string|null}|null  $paymentReminder  the pending payment
+     *         reminder, or null for none
      * @return array<string, mixed>
      */
-    public static function definition(string $instructions, int $freeReplies, ?string $reactivationMessage = null, int $reactivationHours = self::DEFAULT_REACTIVATION_HOURS, ?string $unclassifiedReply = null): array
+    public static function definition(string $instructions, int $freeReplies, ?string $reactivationMessage = null, int $reactivationHours = self::DEFAULT_REACTIVATION_HOURS, ?string $unclassifiedReply = null, ?array $paymentReminder = null): array
     {
+        $reminderMessage = trim((string) ($paymentReminder['message'] ?? ''));
+
         $texts = config('botinker.sales_funnels.guided');
         $reactivationMessage = trim((string) $reactivationMessage);
         $unclassifiedReply = trim((string) $unclassifiedReply);
@@ -75,7 +85,31 @@ final class GuidedFunnel
             ...($reactivationMessage !== '' ? ['reactivation' => ['message' => $reactivationMessage, 'after_hours' => $reactivationHours]] : []),
             // Without its own, the Core's generic one (config sales_funnels.guided.unclassified_reply).
             ...($unclassifiedReply !== '' ? ['unclassified_reply' => $unclassifiedReply] : []),
+            // Without it there is no reminder; without its own message, the Core's (CommerceResponder::paymentReminder()).
+            ...($paymentReminder !== null ? ['payment_reminder' => ['after_hours' => $paymentReminder['after_hours']] + ($reminderMessage !== '' ? ['message' => $reminderMessage] : [])] : []),
         ];
+    }
+
+    /**
+     * The pending payment reminder a guided definition configures: its hours
+     * after the payment (or the customer's last message) and its own text,
+     * null for the Core's. Null when it is not guided or has none.
+     *
+     * @param  array<string, mixed>  $definition  as stored
+     * @return array{after_hours: int, message: string|null}|null
+     */
+    public static function paymentReminder(array $definition): ?array
+    {
+        $reminder = self::isGuided($definition) ? ($definition['payment_reminder'] ?? null) : null;
+        $hours = is_array($reminder) ? ($reminder['after_hours'] ?? null) : null;
+
+        if (! is_int($hours) || $hours < 1 || $hours > self::MAX_REACTIVATION_HOURS) {
+            return null;
+        }
+
+        $message = is_string($reminder['message'] ?? null) ? trim($reminder['message']) : '';
+
+        return ['after_hours' => $hours, 'message' => $message !== '' ? $message : null];
     }
 
     /**

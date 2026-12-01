@@ -19,7 +19,7 @@ use InvalidArgumentException;
  */
 #[Fillable([
     'store_id', 'customer_id', 'product_id', 'plan_id', 'plan_name', 'amount', 'currency', 'duration_days',
-    'status', 'reference', 'expires_at', 'receipt_submitted_at', 'review_due_at',
+    'status', 'reference', 'expires_at', 'receipt_submitted_at', 'payment_reminder_attempted_at', 'review_due_at',
     'reviewed_by', 'reviewed_at', 'review_note',
 ])]
 class Payment extends Model
@@ -69,6 +69,7 @@ class Payment extends Model
             'duration_days' => 'integer',
             'expires_at' => 'datetime',
             'receipt_submitted_at' => 'datetime',
+            'payment_reminder_attempted_at' => 'datetime',
             'review_due_at' => 'datetime',
             'reviewed_at' => 'datetime',
         ];

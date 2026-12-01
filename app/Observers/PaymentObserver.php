@@ -3,6 +3,7 @@
 namespace App\Observers;
 
 use App\Jobs\RecordPaymentLead;
+use App\Jobs\SendPaymentReminder;
 use App\Models\Payment;
 use Illuminate\Contracts\Events\ShouldHandleEventsAfterCommit;
 use Illuminate\Support\Facades\Log;
@@ -21,6 +22,16 @@ use Throwable;
  */
 class PaymentObserver implements ShouldHandleEventsAfterCommit
 {
+    /**
+     * A payment that just started gets its one reminder queued, should it
+     * stay pending (SendPaymentReminder, knowledge stores only). Never fails
+     * the payment: scheduleFor() logs and swallows its own errors.
+     */
+    public function created(Payment $payment): void
+    {
+        SendPaymentReminder::scheduleFor($payment);
+    }
+
     public function updated(Payment $payment): void
     {
         if (! $payment->wasChanged('status') || $payment->status !== Payment::STATUS_CONFIRMED) {

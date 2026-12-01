@@ -152,6 +152,10 @@ final class FunnelDefinition
             self::assertReactivation($definition['reactivation'], $guided);
         }
 
+        if (array_key_exists('payment_reminder', $definition)) {
+            self::assertPaymentReminder($definition['payment_reminder'], $guided);
+        }
+
         if (array_key_exists('unclassified_reply', $definition)) {
             $reply = $definition['unclassified_reply'];
 
@@ -202,6 +206,28 @@ final class FunnelDefinition
 
         if (! is_int($hours) || $hours < 1 || $hours > GuidedFunnel::MAX_REACTIVATION_HOURS) {
             throw new InvalidArgumentException('reactivation.after_hours must be a whole number from 1 to '.GuidedFunnel::MAX_REACTIVATION_HOURS.'.');
+        }
+    }
+
+    /** Only a guided funnel reminds of a pending payment, inside WhatsApp's window, with its own text or the Core's. */
+    private static function assertPaymentReminder(mixed $reminder, bool $guided): void
+    {
+        if (! $guided) {
+            throw new InvalidArgumentException('Only a guided funnel can configure a payment reminder.');
+        }
+
+        $hours = is_array($reminder) ? ($reminder['after_hours'] ?? null) : null;
+
+        if (! is_int($hours) || $hours < 1 || $hours > GuidedFunnel::MAX_REACTIVATION_HOURS) {
+            throw new InvalidArgumentException('payment_reminder.after_hours must be a whole number from 1 to '.GuidedFunnel::MAX_REACTIVATION_HOURS.'.');
+        }
+
+        if (array_key_exists('message', $reminder)) {
+            $message = $reminder['message'];
+
+            if (! is_string($message) || trim($message) === '' || mb_strlen($message) > GuidedFunnel::MAX_PAYMENT_REMINDER_LENGTH) {
+                throw new InvalidArgumentException('payment_reminder.message must be a text of up to '.GuidedFunnel::MAX_PAYMENT_REMINDER_LENGTH.' characters.');
+            }
         }
     }
 
